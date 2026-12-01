@@ -49,6 +49,8 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          dontCacheBustURLsMatching: /-[A-Za-z0-9_-]{8}\.(js|css|jpg|png|svg|woff2)$/,
+          navigateFallbackDenylist: [/^\/api\//, /^\/assets\//],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

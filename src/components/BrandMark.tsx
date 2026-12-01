@@ -15,6 +15,8 @@ export const BrandMark: React.FC<BrandMarkProps> = ({
     <img
       src={OFFICIAL_BRAND_LOGO_SRC}
       alt="TCB - Together for a Better Tomorrow"
+      width={120}
+      height={80}
       className={`object-contain select-none ${className}`}
       draggable={false}
     />

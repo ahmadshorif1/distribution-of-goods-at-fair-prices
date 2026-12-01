@@ -20,9 +20,7 @@ if (import.meta.env.PROD) {
     .getRegistrations()
     .then((regs) => {
       regs.forEach((r) => {
-        if (r.active?.scriptURL?.includes('dev-sw')) {
-          r.unregister();
-        }
+        r.unregister();
       });
     })
     .catch(() => {});
