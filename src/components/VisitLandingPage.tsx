@@ -90,6 +90,14 @@ const canUseSameOriginRedirect =
   (window.location.hostname.endsWith('.firebaseapp.com') ||
     window.location.hostname.endsWith('.web.app'));
 
+const isInsideIframe = (() => {
+  try {
+    return typeof window !== 'undefined' && window.self !== window.top;
+  } catch {
+    return true;
+  }
+})();
+
 export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
   brandName,
   authMode,
@@ -476,11 +484,11 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
               </div>
 
               {combinedCardError && (
-                <div className="rounded-xl border border-rose-500/40 bg-rose-950/60 p-3 text-xs text-rose-200 space-y-2">
+                <div className="rounded-xl border border-rose-500/40 bg-rose-950/60 p-3.5 text-xs text-rose-200 space-y-2.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-start gap-2">
                       <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
-                      <p className="leading-relaxed">{combinedCardError}</p>
+                      <p className="leading-relaxed font-medium">{combinedCardError}</p>
                     </div>
                     {onDismissAuthError && !localError && (
                       <button
@@ -493,6 +501,23 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
                       </button>
                     )}
                   </div>
+                  {combinedCardError.includes('পপ-আপ') && isInsideIframe && typeof window !== 'undefined' && (
+                    <a
+                      href={window.location.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/50 bg-cyan-950/80 px-3 py-1.5 text-[11px] font-bold text-cyan-200 hover:bg-cyan-900/80 transition-colors"
+                    >
+                      নতুন ট্যাবে অ্যাপ খুলে লগইন করুন →
+                    </a>
+                  )}
+                  {combinedCardError.includes('পপ-আপ') && !isInsideIframe && (
+                    <ol className="list-decimal list-inside space-y-1 text-[11px] text-rose-100/90 bg-rose-900/30 rounded-lg p-2.5 border border-rose-500/20">
+                      <li>ব্রাউজারের অ্যাড্রেস বারের ডান পাশে <strong>Pop-up blocked</strong> আইকনে (অথবা বামের <strong>Site settings</strong> আইকনে) ক্লিক করুন।</li>
+                      <li><strong>Pop-ups and redirects → Always allow</strong> সিলেক্ট করুন।</li>
+                      <li>নিচের <strong>Sign Up with Google / Login with Google</strong> বাটনে আবার ক্লিক করুন।</li>
+                    </ol>
+                  )}
                   {canUseSameOriginRedirect && combinedCardError.includes('পপ-আপ') && onRedirectLogin && (
                     <button
                       type="button"

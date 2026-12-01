@@ -84,6 +84,45 @@ export async function testConnection(): Promise<void> {
 
 const REDIRECT_PENDING_KEY = 'tcb_pending_google_redirect';
 
+type InternalPopupResolver = {
+  _initialize?: (authInstance: typeof auth) => Promise<unknown>;
+  _originValidation?: (authInstance: typeof auth) => Promise<unknown>;
+};
+
+let warmupStarted = false;
+
+/**
+ * Firebase Auth skips proactive iframe loading on Desktop Chrome/Edge
+ * (`_shouldInitProactively` only returns true on mobile/Safari/iOS).
+ * Lazy loading `__/auth/iframe` + `gapi` inside the click handler can expire
+ * Chrome's transient user-gesture window and trigger `auth/popup-blocked`.
+ * Pre-warming the resolver on page load makes `signInWithPopup` open synchronously.
+ */
+export function warmUpGooglePopupAuth(): void {
+  if (warmupStarted || typeof window === 'undefined') return;
+  warmupStarted = true;
+
+  const runWarmup = async () => {
+    try {
+      await auth.authStateReady();
+      const resolver = (auth as unknown as { _popupRedirectResolver?: InternalPopupResolver })
+        ._popupRedirectResolver;
+      await resolver?._initialize?.(auth);
+      await resolver?._originValidation?.(auth);
+    } catch {
+      // Non-fatal: signInWithPopup will retry initialization if needed
+    }
+  };
+
+  if (document.readyState === 'loading') {
+    window.addEventListener('DOMContentLoaded', () => void runWarmup(), { once: true });
+  } else {
+    void runWarmup();
+  }
+}
+
+warmUpGooglePopupAuth();
+
 export async function signInWithGoogle() {
   return signInWithPopup(auth, googleProvider);
 }
