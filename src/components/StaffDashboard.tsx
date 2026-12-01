@@ -1471,8 +1471,8 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           {/* Brand Lockup */}
           <div className="flex items-center justify-between gap-2 border-b border-sky-400/20 px-3 py-2 shrink-0">
             <div className="flex items-center gap-2 min-w-0">
-              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-400/35 via-blue-500/35 to-emerald-400/35 border border-cyan-300/45 shadow-[0_0_16px_rgba(34,211,238,0.4)] shrink-0">
-                <BrandMark className="h-5 w-5" variant="cart" />
+              <div className="flex h-9 w-12 items-center justify-center rounded-xl bg-white p-1 border border-cyan-300/60 shadow-[0_0_16px_rgba(34,211,238,0.4)] shrink-0">
+                <BrandMark className="h-full w-full" variant="cart" />
               </div>
               <div className="min-w-0">
                 <p className="truncate text-xs font-bold tracking-tight text-white">
@@ -1870,8 +1870,8 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               <div className="hero-aurora-banner relative overflow-hidden rounded-2xl px-4 py-1.5 md:px-5 md:py-1.5">
                 <div className="relative z-10 flex flex-col justify-between gap-2 md:flex-row md:items-center">
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="hidden sm:flex h-11 w-11 items-center justify-center rounded-xl border border-cyan-300/60 bg-gradient-to-br from-cyan-400/40 via-blue-500/40 to-emerald-400/40 p-1 shadow-[0_0_22px_rgba(34,211,238,0.5)] shrink-0">
-                      <BrandMark className="h-7 w-7" variant="cart" />
+                    <div className="hidden sm:flex h-12 w-16 items-center justify-center rounded-xl border border-cyan-300/60 bg-white p-1 shadow-[0_0_22px_rgba(34,211,238,0.5)] shrink-0">
+                      <BrandMark className="h-full w-full" variant="cart" />
                     </div>
                     <div className="min-w-0">
                       <h1 className="truncate text-base font-bold tracking-tight text-white md:text-lg drop-shadow">

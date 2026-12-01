@@ -823,8 +823,8 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
           {/* Brand Header */}
           <div className="flex items-center justify-between gap-2 border-b border-cyan-400/20 px-3 py-2 shrink-0">
             <div className="flex items-center gap-2 min-w-0">
-              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-400/35 via-blue-500/35 to-emerald-400/35 border border-cyan-300/50 shadow-[0_0_16px_rgba(34,211,238,0.4)] shrink-0">
-                <BrandMark className="h-5 w-5" variant="cart" />
+              <div className="flex h-9 w-12 items-center justify-center rounded-xl bg-white p-1 border border-cyan-300/60 shadow-[0_0_16px_rgba(34,211,238,0.4)] shrink-0">
+                <BrandMark className="h-full w-full" variant="cart" />
               </div>
               <div className="min-w-0">
                 <p className="truncate text-xs font-bold tracking-tight text-white">

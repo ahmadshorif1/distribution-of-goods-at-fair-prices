@@ -44,11 +44,11 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
         >
           <div className="flex items-center gap-1.5 min-w-0">
             <div
-              className={`flex items-center justify-center rounded-md bg-gradient-to-br from-slate-900 to-blue-950 p-0.5 shrink-0 ${
-                compact ? 'h-4 w-4' : 'h-7 w-7'
+              className={`flex items-center justify-center rounded-md bg-white border border-emerald-200 p-0.5 shadow-sm shrink-0 ${
+                compact ? 'h-5 w-7' : 'h-8 w-12'
               }`}
             >
-              <BrandMark className={compact ? 'h-3 w-3' : 'h-5 w-5'} variant="cart" />
+              <BrandMark className="h-full w-full" variant="cart" />
             </div>
             <div className="min-w-0">
               <p

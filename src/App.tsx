@@ -15,7 +15,9 @@ import {
   db,
   handleFirestoreError,
   OperationType,
+  resolveGoogleRedirectResult,
   signInWithGoogle,
+  signInWithGoogleRedirect,
   signOutUser,
   testConnection,
 } from './firebase';
@@ -83,9 +85,21 @@ export default function App() {
   const [previewCitizen, setPreviewCitizen] = useState(false);
   const [staffTab, setStaffTab] = useState<StaffTab>('overview');
 
-  // Startup connection validation
+  // Startup connection validation & pending redirect auth resolution
   useEffect(() => {
     testConnection();
+    resolveGoogleRedirectResult().catch((err: unknown) => {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        setAuthError(
+          `এই ডোমেইন (${host}) Firebase-এ অনুমোদিত নয়। Firebase Console > Authentication > Settings > Authorized domains-এ গিয়ে "${host}" যুক্ত করুন।`
+        );
+      }
+    });
   }, []);
 
   // Auth listener & Role Resolution
@@ -496,14 +510,32 @@ export default function App() {
           `এই ডোমেইন (${host}) Firebase-এ অনুমোদিত নয়। Firebase Console > Authentication > Settings > Authorized domains-এ গিয়ে "${host}" যুক্ত করুন।`
         );
       } else if (code === 'auth/popup-blocked') {
+        const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
+        if (!isInIframe) {
+          try {
+            await signInWithGoogleRedirect();
+            return;
+          } catch {
+            // Fall through to helpful instructions if redirect also fails
+          }
+        }
         setAuthError(
-          'ব্রাউজার পপ-আপ ব্লক করেছে। অনুগ্রহ করে ব্রাউজারে Pop-ups অনুমতি দিয়ে পুনরায় Login-এ ক্লিক করুন।'
+          'ব্রাউজার পপ-আপ ব্লক করেছে। অ্যাড্রেস বারের ডান কোণার Pop-up blocked আইকনে ক্লিক করে "Always allow pop-ups" চালু করে পুনরায় Login-এ ক্লিক করুন।'
         );
       } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setAuthError('লগইন পপ-আপ বন্ধ করা হয়েছে। পুনরায় চেষ্টা করুন।');
       } else {
         setAuthError('লগইন সম্পন্ন হয়নি। অনুগ্রহ করে পপ-আপ অনুমতি দিয়ে পুনরায় চেষ্টা করুন।');
       }
+    }
+  };
+
+  const handleRedirectLogin = async () => {
+    setAuthError(null);
+    try {
+      await signInWithGoogleRedirect();
+    } catch {
+      setAuthError('রিডাইরেক্ট লগইন শুরু করা যায়নি। অনুগ্রহ করে ব্রাউজারে পপ-আপ অনুমতি দিয়ে Login করুন।');
     }
   };
 
@@ -518,7 +550,9 @@ export default function App() {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#050B1C]">
         <div className="text-center space-y-3">
-          <BrandMark className="mx-auto h-12 w-12" variant="cart" />
+          <div className="mx-auto inline-flex items-center justify-center rounded-2xl bg-white p-2.5 shadow-[0_0_28px_rgba(34,211,238,0.4)]">
+            <BrandMark className="h-14 w-20" variant="cart" />
+          </div>
           <p className="text-sm font-medium text-slate-300">লোড হচ্ছে...</p>
         </div>
       </div>
@@ -626,6 +660,7 @@ export default function App() {
       <VisitLandingPage
         brandName={settings.brandName}
         onLogin={handleLogin}
+        onRedirectLogin={handleRedirectLogin}
         authError={authError}
       />
       <OfflineIndicator />

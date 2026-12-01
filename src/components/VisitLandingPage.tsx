@@ -25,6 +25,7 @@ import heroDistributionImg from '../assets/images/fair_price_distribution_hero_1
 interface VisitLandingPageProps {
   brandName: string;
   onLogin: () => void;
+  onRedirectLogin?: () => void;
   authError?: string | null;
 }
 
@@ -73,6 +74,7 @@ const NAV_PREVIEWS: Record<
 export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
   brandName,
   onLogin,
+  onRedirectLogin,
   authError,
 }) => {
   const [activeNav, setActiveNav] = useState<'home' | 'products' | 'schedule' | 'notif' | 'help'>('home');
@@ -105,8 +107,8 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
         <div className="mx-auto flex h-20 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
           {/* Logo brand */}
           <div className="flex items-center gap-3">
-            <div className="h-11 w-11 rounded-2xl bg-gradient-to-tr from-emerald-500 to-cyan-400 flex items-center justify-center shadow-[0_0_20px_rgba(16,185,129,0.5)]">
-              <BrandMark className="h-7 w-7 text-white" variant="cart" />
+            <div className="h-11 w-16 rounded-xl bg-white p-1 border border-cyan-300/60 flex items-center justify-center shadow-[0_0_20px_rgba(34,211,238,0.45)] shrink-0">
+              <BrandMark className="h-full w-full" variant="cart" />
             </div>
             <div>
               <span className="text-xl font-black tracking-tight text-white block">
@@ -286,7 +288,9 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
                 />
               ) : (
                 <div className="flex h-[320px] flex-col items-center justify-center bg-gradient-to-br from-emerald-900 to-slate-900 p-8 text-center text-white">
-                  <BrandMark className="h-16 w-16 text-emerald-400" />
+                  <div className="rounded-2xl bg-white p-3 shadow-lg">
+                    <BrandMark className="h-20 w-28" />
+                  </div>
                   <p className="mt-4 text-xl font-bold">{brandName}</p>
                 </div>
               )}
@@ -330,8 +334,17 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
               </div>
 
               {authError && (
-                <div className="rounded-xl border border-rose-500/40 bg-rose-950/50 p-3 text-xs text-rose-200">
-                  {authError}
+                <div className="rounded-xl border border-rose-500/40 bg-rose-950/50 p-3 text-xs text-rose-200 space-y-2">
+                  <p>{authError}</p>
+                  {authError.includes('পপ-আপ') && onRedirectLogin && (
+                    <button
+                      type="button"
+                      onClick={onRedirectLogin}
+                      className="inline-flex items-center rounded-lg border border-cyan-400/40 bg-cyan-950/70 px-3 py-1.5 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-900/70 transition-colors cursor-pointer"
+                    >
+                      পপ-আপ ছাড়া সরাসরি গুগল পেজে গিয়ে লগইন করুন →
+                    </button>
+                  )}
                 </div>
               )}
 
