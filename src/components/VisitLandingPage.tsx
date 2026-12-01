@@ -6,6 +6,7 @@ import {
   Bell,
   HelpCircle,
   Moon,
+  Sun,
   LogIn,
   UserPlus,
   ShieldCheck,
@@ -15,6 +16,7 @@ import {
   Eye,
   EyeOff,
   CheckCircle2,
+  X,
 } from 'lucide-react';
 import { BrandMark } from './BrandMark';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -26,12 +28,55 @@ interface VisitLandingPageProps {
   authError?: string | null;
 }
 
+const NAV_PREVIEWS: Record<
+  string,
+  { title: string; subtitle: string; points: string[] }
+> = {
+  products: {
+    title: 'ন্যায্যমূল্যের পণ্য ও স্টক ব্যবস্থা',
+    subtitle: 'চাল, ডাল, তেল ও নিত্যপণ্য সরাসরি নির্ধারিত মূল্যে',
+    points: [
+      'প্রতিটি পণ্যের সরকারি ও বাজারমূল্যের তুলনা',
+      'ওয়ার্ডভিত্তিক লাইভ স্টক ও কোটা হিসাব',
+      'স্বচ্ছ রসিদ ও ডেলিভারি নিশ্চিতকরণ',
+    ],
+  },
+  schedule: {
+    title: 'বিতরণ সময়সূচী ও কিউআর যাচাই',
+    subtitle: 'আপনার ওয়ার্ড ও কেন্দ্র অনুযায়ী নির্ধারিত তারিখ',
+    points: [
+      'এনআইডি স্মার্ট কার্ড ও ডিজিটাল QR কোড প্রিন্ট',
+      'কেন্দ্রে স্ক্যান করে দ্রুত পণ্য গ্রহণ',
+      'নমিনি কর্তৃক পণ্য সংগ্রহের সুবিধা',
+    ],
+  },
+  notif: {
+    title: 'তাৎক্ষণিক নোটিফিকেশন ও SMS সতর্কতা',
+    subtitle: 'বিতরণের তারিখ ও স্ট্যাটাস সরাসরি ফোনে',
+    points: [
+      'নতুন শিডিউল প্রকাশিত হলে সাথে সাথে বার্তা',
+      'পণ্য ডেলিভারি নিশ্চিত হলে তাৎক্ষণিক অ্যালার্ট',
+      'অ্যাডমিন ও সাব-অ্যাডমিনের সরাসরি ঘোষণা',
+    ],
+  },
+  help: {
+    title: 'সহায়তা ও ব্যবহার নির্দেশিকা',
+    subtitle: 'সিস্টেমে প্রবেশ করতে গুগল অ্যাকাউন্ট ব্যবহার করুন',
+    points: [
+      'নাগরিক হিসেবে নিবন্ধন করতে "Sign Up with Google" চাপুন',
+      'ফোন নম্বর OTP যাচাই ও এনআইডি তথ্য পূরণ করুন',
+      'অ্যাডমিন অনুমোদনের পর স্মার্ট কার্ড ডাউনলোড করুন',
+    ],
+  },
+};
+
 export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
   brandName,
   onLogin,
   authError,
 }) => {
-  const [activeNav, setActiveNav] = useState('home');
+  const [activeNav, setActiveNav] = useState<'home' | 'products' | 'schedule' | 'notif' | 'help'>('home');
+  const [highContrast, setHighContrast] = useState(false);
   const [fullName, setFullName] = useState('');
   const [mobileNumber, setMobileNumber] = useState('');
   const [password, setPassword] = useState('');
@@ -43,8 +88,14 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
     onLogin();
   };
 
+  const activePreview = activeNav !== 'home' ? NAV_PREVIEWS[activeNav] : null;
+
   return (
-    <div className="min-h-screen admin-canvas-bg text-slate-100 flex flex-col justify-between selection:bg-emerald-500 selection:text-white relative overflow-x-hidden">
+    <div
+      className={`min-h-screen text-slate-100 flex flex-col justify-between selection:bg-emerald-500 selection:text-white relative overflow-x-hidden transition-colors ${
+        highContrast ? 'bg-[#020617]' : 'admin-canvas-bg'
+      }`}
+    >
       {/* Background ambient glow effects */}
       <div className="absolute top-0 left-1/4 w-[550px] h-[350px] bg-cyan-500/15 rounded-full blur-3xl pointer-events-none" />
       <div className="absolute top-1/3 right-1/4 w-[600px] h-[400px] bg-emerald-500/15 rounded-full blur-3xl pointer-events-none" />
@@ -71,6 +122,7 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
           <nav className="hidden md:flex items-center gap-2 rounded-full border border-cyan-500/30 bg-[#061435]/90 px-3 py-1.5 shadow-[0_0_25px_rgba(6,182,212,0.2)]">
             <button
               type="button"
+              title="হোম"
               onClick={() => setActiveNav('home')}
               className={`flex h-10 w-10 items-center justify-center rounded-full transition-all cursor-pointer ${
                 activeNav === 'home'
@@ -82,7 +134,8 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setActiveNav('products')}
+              title="পণ্য তালিকা"
+              onClick={() => setActiveNav(activeNav === 'products' ? 'home' : 'products')}
               className={`flex h-10 w-10 items-center justify-center rounded-full transition-all cursor-pointer ${
                 activeNav === 'products'
                   ? 'bg-blue-600 text-white shadow-[0_0_15px_#2563EB]'
@@ -93,7 +146,8 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setActiveNav('schedule')}
+              title="বিতরণ সময়সূচী"
+              onClick={() => setActiveNav(activeNav === 'schedule' ? 'home' : 'schedule')}
               className={`flex h-10 w-10 items-center justify-center rounded-full transition-all cursor-pointer ${
                 activeNav === 'schedule'
                   ? 'bg-blue-600 text-white shadow-[0_0_15px_#2563EB]'
@@ -104,7 +158,8 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setActiveNav('notif')}
+              title="নোটিফিকেশন"
+              onClick={() => setActiveNav(activeNav === 'notif' ? 'home' : 'notif')}
               className={`flex h-10 w-10 items-center justify-center rounded-full transition-all cursor-pointer ${
                 activeNav === 'notif'
                   ? 'bg-blue-600 text-white shadow-[0_0_15px_#2563EB]'
@@ -115,7 +170,8 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setActiveNav('help')}
+              title="সহায়তা"
+              onClick={() => setActiveNav(activeNav === 'help' ? 'home' : 'help')}
               className={`flex h-10 w-10 items-center justify-center rounded-full transition-all cursor-pointer ${
                 activeNav === 'help'
                   ? 'bg-blue-600 text-white shadow-[0_0_15px_#2563EB]'
@@ -131,9 +187,11 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
             <PWAInstallButton />
             <button
               type="button"
+              title={highContrast ? 'ডিফল্ট অরোরা থিম' : 'ডার্ক কন্ট্রাস্ট থিম'}
+              onClick={() => setHighContrast((prev) => !prev)}
               className="hidden sm:flex h-10 w-10 items-center justify-center rounded-full border border-cyan-500/30 bg-[#06163a] text-cyan-300 hover:bg-cyan-950/60 transition-colors cursor-pointer"
             >
-              <Moon className="h-4 w-4" />
+              {highContrast ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
 
             <button
@@ -156,6 +214,44 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
           </div>
         </div>
       </header>
+
+      {activePreview && (
+        <div className="relative z-25 mx-auto mt-4 w-full max-w-7xl px-4 sm:px-6 lg:px-8">
+          <div className="rounded-2xl border border-cyan-400/40 bg-[#06163a]/95 p-4 sm:p-5 backdrop-blur-xl shadow-[0_0_30px_rgba(6,182,212,0.25)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2">
+                <h3 className="text-base font-bold text-white">{activePreview.title}</h3>
+                <span className="text-xs text-cyan-300">• {activePreview.subtitle}</span>
+              </div>
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-300">
+                {activePreview.points.map((pt) => (
+                  <span key={pt} className="inline-flex items-center gap-1.5">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                    {pt}
+                  </span>
+                ))}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={onLogin}
+                className="rounded-xl bg-emerald-600 hover:bg-emerald-700 px-4 py-2 text-xs font-bold text-white cursor-pointer transition-colors"
+              >
+                গুগল দিয়ে প্রবেশ করুন
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveNav('home')}
+                className="rounded-xl border border-slate-700 p-2 text-slate-400 hover:text-white cursor-pointer"
+                aria-label="বন্ধ করুন"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Main Hero & Community Join Section */}
       <main className="relative z-20 mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 w-full flex-grow flex flex-col justify-center">

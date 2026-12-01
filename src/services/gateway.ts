@@ -7,6 +7,7 @@ export interface OtpSendResult {
   deliveryMode?: 'sms_gateway' | 'preview';
   previewOtp?: string;
   expiresInSeconds?: number;
+  otpToken?: string;
   error?: string;
 }
 
@@ -29,6 +30,18 @@ export interface SmsDispatchResult {
   error?: string;
 }
 
+const otpTokenCache = new Map<string, string>();
+
+async function safeParseJson<T>(res: Response): Promise<T | null> {
+  try {
+    const text = await res.text();
+    if (!text) return null;
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
+}
+
 async function getAuthHeaders(): Promise<Record<string, string>> {
   const token = await auth.currentUser?.getIdToken();
   return {
@@ -39,15 +52,19 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
 
 export async function sendPhoneOtp(phone: string): Promise<OtpSendResult> {
   try {
+    const cleanPhone = phone.trim();
     const headers = await getAuthHeaders();
     const res = await fetch('/api/otp/send', {
       method: 'POST',
       headers,
-      body: JSON.stringify({ phone: phone.trim() }),
+      body: JSON.stringify({ phone: cleanPhone }),
     });
-    const data = (await res.json()) as OtpSendResult;
-    if (!res.ok) {
-      return { ok: false, error: data.error || 'OTP পাঠানো যায়নি।' };
+    const data = await safeParseJson<OtpSendResult>(res);
+    if (!res.ok || !data) {
+      return { ok: false, error: data?.error || 'OTP পাঠানো যায়নি।' };
+    }
+    if (data.otpToken) {
+      otpTokenCache.set(cleanPhone, data.otpToken);
     }
     return data;
   } catch {
@@ -57,15 +74,20 @@ export async function sendPhoneOtp(phone: string): Promise<OtpSendResult> {
 
 export async function verifyPhoneOtp(phone: string, code: string): Promise<OtpVerifyResult> {
   try {
+    const cleanPhone = phone.trim();
     const headers = await getAuthHeaders();
+    const otpToken = otpTokenCache.get(cleanPhone) || '';
     const res = await fetch('/api/otp/verify', {
       method: 'POST',
       headers,
-      body: JSON.stringify({ phone: phone.trim(), code: code.trim() }),
+      body: JSON.stringify({ phone: cleanPhone, code: code.trim(), otpToken }),
     });
-    const data = (await res.json()) as OtpVerifyResult;
-    if (!res.ok) {
-      return { ok: false, error: data.error || 'OTP যাচাই করা যায়নি।' };
+    const data = await safeParseJson<OtpVerifyResult>(res);
+    if (!res.ok || !data) {
+      return { ok: false, error: data?.error || 'OTP যাচাই করা যায়নি।' };
+    }
+    if (data.ok && data.verified) {
+      otpTokenCache.delete(cleanPhone);
     }
     return data;
   } catch {
@@ -126,8 +148,8 @@ export async function sendSmsAndLog(params: {
         message: cleanMessage,
       }),
     });
-    const data = (await res.json()) as Partial<SmsDispatchResult>;
-    if (res.ok && data.ok) {
+    const data = await safeParseJson<Partial<SmsDispatchResult>>(res);
+    if (res.ok && data?.ok) {
       finalStatus = data.status || 'queued_gateway_unconfigured';
       deliveryMode = data.deliveryMode || 'preview';
       deliveredCount = data.count || batchRecipients.length;

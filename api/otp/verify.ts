@@ -1,0 +1,43 @@
+import {
+  OTP_REGEX,
+  PHONE_REGEX,
+  verifyFirebaseRequest,
+  verifyOtpChallenge,
+  type ApiRequest,
+  type ApiResponse,
+} from '../_lib/shared';
+
+export default async function handler(req: ApiRequest, res: ApiResponse) {
+  if (req.method !== 'POST') {
+    res.status(405).json({ ok: false, error: 'Method Not Allowed' });
+    return;
+  }
+
+  const user = await verifyFirebaseRequest(req, res);
+  if (!user) return;
+
+  const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+  const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+  const otpToken = typeof req.body?.otpToken === 'string' ? req.body.otpToken.trim() : '';
+
+  if (!PHONE_REGEX.test(phone) || !OTP_REGEX.test(code)) {
+    res.status(400).json({ ok: false, error: 'সঠিক ১১ ডিজিটের নম্বর ও ৬ ডিজিটের OTP কোড দিন।' });
+    return;
+  }
+
+  if (!otpToken) {
+    res.status(400).json({
+      ok: false,
+      error: 'OTP পাওয়া যায়নি বা মেয়াদ শেষ হয়েছে। অনুগ্রহ করে নতুন OTP পাঠান।',
+    });
+    return;
+  }
+
+  const check = verifyOtpChallenge(otpToken, user.uid, phone, code);
+  if (!check.ok) {
+    res.status(400).json({ ok: false, error: check.error || 'OTP কোডটি সঠিক নয়।' });
+    return;
+  }
+
+  res.status(200).json({ ok: true, verified: true, phone });
+}

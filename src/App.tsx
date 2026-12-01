@@ -485,8 +485,25 @@ export default function App() {
     setAuthError(null);
     try {
       await signInWithGoogle();
-    } catch {
-      setAuthError('লগইন সম্পন্ন হয়নি। অনুগ্রহ করে পপ-আপ অনুমতি দিয়ে পুনরায় চেষ্টা করুন।');
+    } catch (err: unknown) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        setAuthError(
+          `এই ডোমেইন (${host}) Firebase-এ অনুমোদিত নয়। Firebase Console > Authentication > Settings > Authorized domains-এ গিয়ে "${host}" যুক্ত করুন।`
+        );
+      } else if (code === 'auth/popup-blocked') {
+        setAuthError(
+          'ব্রাউজার পপ-আপ ব্লক করেছে। অনুগ্রহ করে ব্রাউজারে Pop-ups অনুমতি দিয়ে পুনরায় Login-এ ক্লিক করুন।'
+        );
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setAuthError('লগইন পপ-আপ বন্ধ করা হয়েছে। পুনরায় চেষ্টা করুন।');
+      } else {
+        setAuthError('লগইন সম্পন্ন হয়নি। অনুগ্রহ করে পপ-আপ অনুমতি দিয়ে পুনরায় চেষ্টা করুন।');
+      }
     }
   };
 
