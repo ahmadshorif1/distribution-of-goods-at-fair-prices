@@ -221,10 +221,60 @@ export default function App() {
         }
 
         if (resolvedRole === 'admin' || resolvedRole === 'sub_admin') {
+          const pendingStaffAuth = pendingCitizenAuthRef.current;
           pendingCitizenAuthRef.current = null;
+          let staffAccountRecord: CitizenAccount | null = null;
+
+          if (pendingStaffAuth) {
+            const cleanName = pendingStaffAuth.nidName.trim();
+            const cleanNid = pendingStaffAuth.nidNumber.trim();
+            const cleanPhone = normalizePhoneInput(pendingStaffAuth.phone);
+            const hashRes = await hashPasswordOnServer(cleanPhone);
+
+            staffAccountRecord = {
+              id: email,
+              ownerUid: firebaseUser.uid,
+              ownerEmail: email,
+              nidName: cleanName,
+              nidNumber: cleanNid,
+              phone: cleanPhone,
+              passwordHash: hashRes.ok && hashRes.passwordHash ? hashRes.passwordHash : '',
+            };
+
+            if (staffAccountRecord.passwordHash) {
+              try {
+                const existingAccSnap = await getDoc(doc(db, 'citizenAccounts', email));
+                if (existingAccSnap.exists()) {
+                  await updateDoc(doc(db, 'citizenAccounts', email), {
+                    nidName: staffAccountRecord.nidName,
+                    nidNumber: staffAccountRecord.nidNumber,
+                    phone: staffAccountRecord.phone,
+                    passwordHash: staffAccountRecord.passwordHash,
+                    updatedAt: serverTimestamp(),
+                  });
+                } else {
+                  await setDoc(doc(db, 'citizenAccounts', email), {
+                    ownerUid: staffAccountRecord.ownerUid,
+                    ownerEmail: staffAccountRecord.ownerEmail,
+                    nidName: staffAccountRecord.nidName,
+                    nidNumber: staffAccountRecord.nidNumber,
+                    phone: staffAccountRecord.phone,
+                    passwordHash: staffAccountRecord.passwordHash,
+                    createdAt: serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  });
+                }
+              } catch (saveErr) {
+                console.warn('Firestore staff citizenAccounts save fallback:', saveErr);
+              }
+              writeLocalCitizenAccount(email, staffAccountRecord);
+            }
+          }
+
+          setAuthError(null);
           setRole(resolvedRole);
           setSubAdminProfile(resolvedSubAdmin);
-          setCitizenAccount(null);
+          setCitizenAccount(staffAccountRecord);
           setUser(firebaseUser);
           return;
         }
@@ -810,20 +860,6 @@ export default function App() {
     }
   };
 
-  const handleDirectStaffLogin = async () => {
-    if (authLoading) return;
-    setAuthError(null);
-    pendingCitizenAuthRef.current = null;
-    setAuthLoading(true);
-    try {
-      await signInWithGoogle();
-    } catch (err: unknown) {
-      setAuthError(formatAuthError(err));
-    } finally {
-      setAuthLoading(false);
-    }
-  };
-
   const handleRedirectLogin = async () => {
     if (authLoading) return;
     setAuthError(null);
@@ -962,7 +998,6 @@ export default function App() {
         authMode={authCardMode}
         onAuthModeChange={setAuthCardMode}
         onCitizenAuth={handleCitizenAuth}
-        onDirectStaffLogin={handleDirectStaffLogin}
         onRedirectLogin={handleRedirectLogin}
         authLoading={authLoading}
         authError={authError}

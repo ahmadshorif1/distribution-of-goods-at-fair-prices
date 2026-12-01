@@ -36,7 +36,6 @@ interface VisitLandingPageProps {
   authMode: 'signup' | 'login';
   onAuthModeChange: (mode: 'signup' | 'login') => void;
   onCitizenAuth: (payload: CitizenAuthPayload) => void;
-  onDirectStaffLogin: () => void;
   onRedirectLogin?: () => void;
   authLoading?: boolean;
   authError?: string | null;
@@ -98,7 +97,6 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
   authMode,
   onAuthModeChange,
   onCitizenAuth,
-  onDirectStaffLogin,
   onRedirectLogin,
   authLoading = false,
   authError,
@@ -643,19 +641,6 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
                       </span>
                     </>
                   )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLocalError(null);
-                    onDismissAuthError?.();
-                    onDirectStaffLogin();
-                  }}
-                  disabled={authLoading}
-                  className="w-full rounded-xl border border-cyan-500/30 bg-[#030b22]/70 px-3 py-2.5 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-950/60 disabled:opacity-60 transition-colors cursor-pointer"
-                >
-                  অ্যাডমিন / সাব-অ্যাডমিন / নিবন্ধিত গুগল লগইন
                 </button>
               </form>
 
