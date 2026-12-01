@@ -233,3 +233,44 @@ export async function triggerBrowserPush(title: string, body: string): Promise<v
     // ignore browser notification failures
   }
 }
+
+export async function hashPasswordOnServer(
+  password: string
+): Promise<{ ok: boolean; passwordHash?: string; error?: string }> {
+  try {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/auth/hash-password', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ password }),
+    });
+    const data = await safeParseJson<{ ok?: boolean; passwordHash?: string; error?: string }>(res);
+    if (!res.ok || !data?.ok || !data.passwordHash) {
+      return { ok: false, error: data?.error || 'পাসওয়ার্ড এনক্রিপ্ট করা যায়নি।' };
+    }
+    return { ok: true, passwordHash: data.passwordHash };
+  } catch {
+    return { ok: false, error: 'পাসওয়ার্ড সার্ভারে সংরক্ষণ করতে সংযোগ ব্যর্থ হয়েছে।' };
+  }
+}
+
+export async function verifyPasswordOnServer(
+  password: string,
+  passwordHash: string
+): Promise<{ ok: boolean; valid: boolean; error?: string }> {
+  try {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/auth/verify-password', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ password, passwordHash }),
+    });
+    const data = await safeParseJson<{ ok?: boolean; valid?: boolean; error?: string }>(res);
+    if (!res.ok || !data?.ok) {
+      return { ok: false, valid: false, error: data?.error || 'পাসওয়ার্ড যাচাই করা যায়নি।' };
+    }
+    return { ok: true, valid: Boolean(data.valid) };
+  } catch {
+    return { ok: false, valid: false, error: 'পাসওয়ার্ড যাচাই করতে সার্ভারের সাথে সংযোগ ব্যর্থ।' };
+  }
+}

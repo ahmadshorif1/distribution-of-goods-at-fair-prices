@@ -42,6 +42,7 @@ import {
   VALIDATION_RULES,
   type AppNotification,
   type Beneficiary,
+  type CitizenAccount,
   type DistributionRecord,
   type DistributionSchedule,
   type Product,
@@ -90,6 +91,7 @@ interface CitizenPortalProps {
   userEmail: string;
   displayName: string;
   beneficiary: Beneficiary | null;
+  citizenAccount?: CitizenAccount | null;
   settings: ProgramSettings;
   products: Product[];
   schedules: DistributionSchedule[];
@@ -107,6 +109,7 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
   userEmail,
   displayName,
   beneficiary,
+  citizenAccount,
   settings,
   products,
   schedules,
@@ -126,11 +129,11 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
   const [demoPhotoUrl, setDemoPhotoUrl] = useState<string>('');
 
   // 5-Field NID Registration + Optional Ward/Center, Nominee & Photo State
-  const [name, setName] = useState(beneficiary?.name || displayName || '');
+  const [name, setName] = useState(beneficiary?.name || citizenAccount?.nidName || displayName || '');
   const [fatherName, setFatherName] = useState(beneficiary?.fatherName || '');
   const [motherName, setMotherName] = useState(beneficiary?.motherName || '');
-  const [nidNumber, setNidNumber] = useState(beneficiary?.nidNumber || '');
-  const [phone, setPhone] = useState(beneficiary?.phone || '');
+  const [nidNumber, setNidNumber] = useState(beneficiary?.nidNumber || citizenAccount?.nidNumber || '');
+  const [phone, setPhone] = useState(beneficiary?.phone || citizenAccount?.phone || '');
   const [phoneVerified, setPhoneVerified] = useState(Boolean(beneficiary?.phoneVerified));
   const [ward, setWard] = useState(beneficiary?.ward || '');
   const [center, setCenter] = useState(beneficiary?.center || '');
@@ -167,6 +170,14 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
   const profilePhotoInputRef = useRef<HTMLInputElement | null>(null);
 
   const t = (bn: string, en: string) => (lang === 'bn' ? bn : en);
+
+  useEffect(() => {
+    if (!beneficiary && citizenAccount) {
+      setName((prev) => prev || citizenAccount.nidName || displayName || '');
+      setNidNumber((prev) => prev || citizenAccount.nidNumber || '');
+      setPhone((prev) => prev || citizenAccount.phone || '');
+    }
+  }, [beneficiary, citizenAccount, displayName]);
 
   const {
     visibleNotifications,
@@ -689,6 +700,11 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
       </div>
 
       <form onSubmit={handleRegisterSubmit} className="space-y-2.5">
+        {citizenAccount && !beneficiary && (
+          <div className="rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-2 text-xs text-emerald-100">
+            আপনার NID নাম, NID নম্বর ও মোবাইল নম্বর স্বয়ংক্রিয়ভাবে যুক্ত হয়েছে। অনুগ্রহ করে পিতার ও মাতার নামসহ বাকি তথ্য পূরণ করে অনুমোদনের জন্য পাঠান।
+          </div>
+        )}
         {formError && (
           <div className="rounded-xl border border-rose-400/50 bg-rose-500/20 px-3.5 py-2 text-xs text-rose-100">
             {formError}

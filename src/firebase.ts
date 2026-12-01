@@ -82,16 +82,45 @@ export async function testConnection(): Promise<void> {
   }
 }
 
+const REDIRECT_PENDING_KEY = 'tcb_pending_google_redirect';
+
 export async function signInWithGoogle() {
   return signInWithPopup(auth, googleProvider);
 }
 
 export async function signInWithGoogleRedirect() {
+  try {
+    sessionStorage.setItem(REDIRECT_PENDING_KEY, '1');
+  } catch {
+    // ignore storage errors
+  }
   return signInWithRedirect(auth, googleProvider);
 }
 
 export async function resolveGoogleRedirectResult() {
-  return getRedirectResult(auth);
+  let wasPending = false;
+  try {
+    wasPending = sessionStorage.getItem(REDIRECT_PENDING_KEY) === '1';
+  } catch {
+    wasPending = false;
+  }
+
+  try {
+    const result = await getRedirectResult(auth);
+    try {
+      sessionStorage.removeItem(REDIRECT_PENDING_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    return { result, wasPending };
+  } catch (err) {
+    try {
+      sessionStorage.removeItem(REDIRECT_PENDING_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    throw err;
+  }
 }
 
 export async function signOutUser() {

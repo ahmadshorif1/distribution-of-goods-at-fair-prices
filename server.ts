@@ -178,6 +178,44 @@ async function startServer() {
     });
   });
 
+  app.post('/api/auth/hash-password', requireFirebaseAuth, (req: AuthenticatedRequest, res: Response) => {
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (password.length < 6 || password.length > 72) {
+      res.status(400).json({
+        ok: false,
+        error: 'পাসওয়ার্ড কমপক্ষে ৬ থেকে ৭২ অক্ষরের মধ্যে হতে হবে।',
+      });
+      return;
+    }
+    const salt = crypto.randomBytes(16).toString('hex');
+    const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+    res.json({ ok: true, passwordHash: `scrypt$${salt}$${derived}` });
+  });
+
+  app.post('/api/auth/verify-password', requireFirebaseAuth, (req: AuthenticatedRequest, res: Response) => {
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const passwordHash = typeof req.body?.passwordHash === 'string' ? req.body.passwordHash : '';
+    const parts = passwordHash.split('$');
+    if (!password || parts.length !== 3 || parts[0] !== 'scrypt') {
+      res.json({ ok: true, valid: false });
+      return;
+    }
+    const [, salt, expectedHex] = parts;
+    if (!salt || !expectedHex || !/^[a-f0-9]+$/i.test(salt) || !/^[a-f0-9]+$/i.test(expectedHex)) {
+      res.json({ ok: true, valid: false });
+      return;
+    }
+    try {
+      const derivedBuf = crypto.scryptSync(password, salt, 64);
+      const expectedBuf = Buffer.from(expectedHex, 'hex');
+      const valid =
+        derivedBuf.length === expectedBuf.length && crypto.timingSafeEqual(derivedBuf, expectedBuf);
+      res.json({ ok: true, valid });
+    } catch {
+      res.json({ ok: true, valid: false });
+    }
+  });
+
   app.post('/api/otp/send', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
     const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
     if (!PHONE_REGEX.test(phone)) {

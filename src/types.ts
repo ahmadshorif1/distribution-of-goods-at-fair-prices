@@ -159,6 +159,18 @@ export interface Expense {
   createdAt?: Timestamp;
 }
 
+export interface CitizenAccount {
+  id: string; // equals ownerEmail
+  ownerUid: string;
+  ownerEmail: string;
+  nidName: string;
+  nidNumber: string;
+  phone: string;
+  passwordHash: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
 export interface OfflineQueuedScan {
   recordId: string;
   scheduleId: string;

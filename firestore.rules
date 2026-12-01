@@ -285,6 +285,23 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidCitizenAccount(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'ownerEmail', 'nidName', 'nidNumber', 'phone', 'passwordHash', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'ownerEmail', 'nidName', 'nidNumber', 'phone', 'passwordHash', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 160
+        && data.nidName is string && data.nidName.size() >= 2 && data.nidName.size() <= 100
+        && isValidNid(data.nidNumber)
+        && data.phone is string && data.phone.size() == 11 && data.phone.matches('^01[0-9]{9}$')
+        && data.passwordHash is string && data.passwordHash.size() >= 20 && data.passwordHash.size() <= 220
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ---------------------------------------------------------
     // Collection Match Blocks
     // ---------------------------------------------------------
@@ -432,8 +449,21 @@ service cloud.firestore {
           || (
             (existing().ownerUid == request.auth.uid || existing().ownerEmail == userEmail())
             && incoming().status == existing().status
+            && (incoming().ownerUid == request.auth.uid || incoming().ownerUid == existing().ownerUid)
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'photoUrl', 'ward', 'center', 'nomineeName', 'nomineeRelation', 'nomineeNid', 'nomineePhone', 'updatedAt'
+              'ownerUid', 'phone', 'photoUrl', 'ward', 'center', 'nomineeName', 'nomineeRelation', 'nomineeNid', 'nomineePhone', 'updatedAt'
+            ])
+          )
+          || (
+            existing().ownerUid == ''
+            && existing().ownerEmail == ''
+            && existing().registeredBy in ['admin', 'sub_admin']
+            && incoming().phone == existing().phone
+            && incoming().ownerUid == request.auth.uid
+            && incoming().ownerEmail == userEmail()
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerUid', 'ownerEmail', 'phone', 'updatedAt'
             ])
           )
         );
@@ -523,6 +553,30 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isAdmin() && isValidId(expenseId);
+    }
+
+    match /citizenAccounts/{accountEmail} {
+      allow get: if isVerifiedUser()
+        && isValidEmailDocId(accountEmail)
+        && (userEmail() == accountEmail || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidEmailDocId(accountEmail)
+        && isValidCitizenAccount(incoming())
+        && accountEmail == userEmail()
+        && incoming().ownerUid == request.auth.uid
+        && incoming().ownerEmail == userEmail()
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidEmailDocId(accountEmail)
+        && isValidCitizenAccount(incoming())
+        && (userEmail() == accountEmail || isAdmin())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().ownerEmail == existing().ownerEmail
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidEmailDocId(accountEmail);
     }
   }
 }
