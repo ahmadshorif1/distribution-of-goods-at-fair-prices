@@ -1,0 +1,213 @@
+import { collection, doc, serverTimestamp, writeBatch } from 'firebase/firestore';
+import { auth, db } from '../firebase';
+import { VALIDATION_RULES, type SmsLog } from '../types';
+
+export interface OtpSendResult {
+  ok: boolean;
+  deliveryMode?: 'sms_gateway' | 'preview';
+  previewOtp?: string;
+  expiresInSeconds?: number;
+  error?: string;
+}
+
+export interface OtpVerifyResult {
+  ok: boolean;
+  verified?: boolean;
+  error?: string;
+}
+
+export interface SmsDispatchRecipient {
+  phone: string;
+  name?: string;
+}
+
+export interface SmsDispatchResult {
+  ok: boolean;
+  deliveryMode?: 'sms_gateway' | 'preview';
+  status: 'sent' | 'queued_gateway_unconfigured' | 'failed';
+  count: number;
+  error?: string;
+}
+
+async function getAuthHeaders(): Promise<Record<string, string>> {
+  const token = await auth.currentUser?.getIdToken();
+  return {
+    'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
+
+export async function sendPhoneOtp(phone: string): Promise<OtpSendResult> {
+  try {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/otp/send', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ phone: phone.trim() }),
+    });
+    const data = (await res.json()) as OtpSendResult;
+    if (!res.ok) {
+      return { ok: false, error: data.error || 'OTP পাঠানো যায়নি।' };
+    }
+    return data;
+  } catch {
+    return { ok: false, error: 'সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি।' };
+  }
+}
+
+export async function verifyPhoneOtp(phone: string, code: string): Promise<OtpVerifyResult> {
+  try {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/otp/verify', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ phone: phone.trim(), code: code.trim() }),
+    });
+    const data = (await res.json()) as OtpVerifyResult;
+    if (!res.ok) {
+      return { ok: false, error: data.error || 'OTP যাচাই করা যায়নি।' };
+    }
+    return data;
+  } catch {
+    return { ok: false, error: 'সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি।' };
+  }
+}
+
+export async function sendSmsAndLog(params: {
+  recipients: SmsDispatchRecipient[];
+  message: string;
+  purpose: SmsLog['purpose'];
+  staffEmail: string;
+  providerName?: string;
+}): Promise<SmsDispatchResult> {
+  const validMap = new Map<string, SmsDispatchRecipient>();
+  params.recipients.forEach((r) => {
+    const cleanPhone = (r.phone || '').trim();
+    if (VALIDATION_RULES.PHONE_REGEX.test(cleanPhone) && !validMap.has(cleanPhone)) {
+      validMap.set(cleanPhone, {
+        phone: cleanPhone,
+        name: r.name?.trim().slice(0, 100),
+      });
+    }
+  });
+
+  const uniqueRecipients = Array.from(validMap.values());
+  if (uniqueRecipients.length === 0) {
+    return {
+      ok: false,
+      status: 'failed',
+      count: 0,
+      error: 'কোনো বৈধ মোবাইল নম্বর পাওয়া যায়নি।',
+    };
+  }
+
+  const cleanMessage = params.message.trim().slice(0, 500);
+  if (!cleanMessage) {
+    return {
+      ok: false,
+      status: 'failed',
+      count: 0,
+      error: 'SMS বার্তা খালি হতে পারবে না।',
+    };
+  }
+
+  let finalStatus: SmsDispatchResult['status'] = 'queued_gateway_unconfigured';
+  let deliveryMode: 'sms_gateway' | 'preview' = 'preview';
+  let deliveredCount = 0;
+
+  try {
+    const headers = await getAuthHeaders();
+    const batchRecipients = uniqueRecipients.slice(0, 200);
+    const res = await fetch('/api/sms/send', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        recipients: batchRecipients,
+        message: cleanMessage,
+      }),
+    });
+    const data = (await res.json()) as Partial<SmsDispatchResult>;
+    if (res.ok && data.ok) {
+      finalStatus = data.status || 'queued_gateway_unconfigured';
+      deliveryMode = data.deliveryMode || 'preview';
+      deliveredCount = data.count || batchRecipients.length;
+    } else {
+      finalStatus = 'failed';
+    }
+  } catch {
+    finalStatus = 'failed';
+  }
+
+  // Record audit entries in /smsLogs (up to 40 entries per action)
+  try {
+    const logTargets = uniqueRecipients.slice(0, 40);
+    const batch = writeBatch(db);
+    logTargets.forEach((rec) => {
+      const ref = doc(collection(db, 'smsLogs'));
+      const entry: Record<string, unknown> = {
+        recipientPhone: rec.phone,
+        message: cleanMessage,
+        purpose: params.purpose,
+        status: finalStatus,
+        provider: (params.providerName || 'স্থানীয় SMS গেটওয়ে').slice(0, 80),
+        createdBy: params.staffEmail,
+        createdAt: serverTimestamp(),
+      };
+      if (rec.name) {
+        entry.recipientName = rec.name;
+      }
+      batch.set(ref, entry);
+    });
+    await batch.commit();
+  } catch {
+    // non-fatal if log write fails
+  }
+
+  return {
+    ok: finalStatus !== 'failed',
+    deliveryMode,
+    status: finalStatus,
+    count: deliveredCount,
+  };
+}
+
+// -------------------------------------------------------
+// Web Push / Browser Notification Helpers
+// -------------------------------------------------------
+export function isPushSupported(): boolean {
+  return typeof window !== 'undefined' && 'Notification' in window;
+}
+
+export function getPushPermission(): NotificationPermission | 'unsupported' {
+  if (!isPushSupported()) return 'unsupported';
+  return Notification.permission;
+}
+
+export async function requestPushPermission(): Promise<NotificationPermission | 'unsupported'> {
+  if (!isPushSupported()) return 'unsupported';
+  try {
+    return await Notification.requestPermission();
+  } catch {
+    return Notification.permission;
+  }
+}
+
+export async function triggerBrowserPush(title: string, body: string): Promise<void> {
+  if (!isPushSupported() || Notification.permission !== 'granted') return;
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.ready;
+      if (reg && typeof reg.showNotification === 'function') {
+        await reg.showNotification(title, {
+          body: body.slice(0, 220),
+          icon: '/pwa-192x192.png',
+          badge: '/pwa-192x192.png',
+        });
+        return;
+      }
+    }
+    new Notification(title, { body: body.slice(0, 220) });
+  } catch {
+    // ignore browser notification failures
+  }
+}

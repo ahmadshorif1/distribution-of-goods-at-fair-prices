@@ -1,0 +1,528 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Primitives & Role Helpers
+    // ---------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && request.auth.token.email.size() <= 160;
+    }
+
+    function userEmail() {
+      return request.auth.token.email;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidNid(nid) {
+      return nid is string && nid.size() >= 10 && nid.size() <= 17 && nid.matches('^[0-9]{10,17}$');
+    }
+
+    function isValidEmailDocId(emailId) {
+      return emailId is string && emailId.size() >= 3 && emailId.size() <= 160 && emailId.matches('^[^/\\s]+@[^/\\s]+\\.[^/\\s]+$');
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && userEmail() == 'ahmadshorif00001@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(userEmail())));
+    }
+
+    function isSubAdmin() {
+      return isVerifiedUser() && exists(/databases/$(database)/documents/subAdmins/$(userEmail()));
+    }
+
+    function isStaff() {
+      return isAdmin() || isSubAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Entity Validation Blueprints
+    // ---------------------------------------------------------
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'name', 'addedBy', 'createdAt'])
+        && data.keys().hasOnly(['email', 'name', 'addedBy', 'createdAt'])
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && data.addedBy is string && data.addedBy.size() >= 3 && data.addedBy.size() <= 160
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSubAdminUser(data) {
+      return data.keys().hasAll(['email', 'name', 'assignedWard', 'addedBy', 'createdAt'])
+        && data.keys().hasOnly([
+          'email', 'name', 'assignedWard', 'dealerName', 'beneficiaryQuota', 'stockQuotaNote',
+          'addedBy', 'createdAt'
+        ])
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && data.assignedWard is string && data.assignedWard.size() >= 1 && data.assignedWard.size() <= 120
+        && (!data.keys().hasAny(['dealerName']) || (data.dealerName is string && data.dealerName.size() <= 120))
+        && (!data.keys().hasAny(['beneficiaryQuota']) || (data.beneficiaryQuota is int && data.beneficiaryQuota >= 0 && data.beneficiaryQuota <= 100000))
+        && (!data.keys().hasAny(['stockQuotaNote']) || (data.stockQuotaNote is string && data.stockQuotaNote.size() <= 200))
+        && data.addedBy is string && data.addedBy.size() >= 3 && data.addedBy.size() <= 160
+        && data.createdAt is timestamp;
+    }
+
+    function isValidProgramSettings(data) {
+      return data.keys().hasAll(['brandName', 'brandSubtitle', 'monthlyFrequency', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly([
+          'brandName', 'brandSubtitle', 'monthlyFrequency', 'smsGatewayEnabled', 'smsProviderName',
+          'updatedBy', 'updatedAt'
+        ])
+        && data.brandName is string && data.brandName.size() >= 2 && data.brandName.size() <= 80
+        && data.brandSubtitle is string && data.brandSubtitle.size() <= 140
+        && data.monthlyFrequency is int && data.monthlyFrequency >= 1 && data.monthlyFrequency <= 31
+        && (!data.keys().hasAny(['smsGatewayEnabled']) || data.smsGatewayEnabled is bool)
+        && (!data.keys().hasAny(['smsProviderName']) || (data.smsProviderName is string && data.smsProviderName.size() <= 80))
+        && data.updatedBy is string && data.updatedBy.size() >= 3 && data.updatedBy.size() <= 160
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['name', 'unit', 'fairPrice', 'isActive', 'updatedAt'])
+        && data.keys().hasOnly([
+          'name', 'unit', 'fairPrice', 'marketPrice', 'stockQuantity', 'allocatedQuantity',
+          'distributedQuantity', 'unitPerBeneficiary', 'isActive', 'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 40
+        && (data.fairPrice is int || data.fairPrice is float) && data.fairPrice >= 0 && data.fairPrice <= 1000000
+        && (!data.keys().hasAny(['marketPrice']) || ((data.marketPrice is int || data.marketPrice is float) && data.marketPrice >= 0 && data.marketPrice <= 1000000))
+        && (!data.keys().hasAny(['stockQuantity']) || ((data.stockQuantity is int || data.stockQuantity is float) && data.stockQuantity >= 0 && data.stockQuantity <= 10000000))
+        && (!data.keys().hasAny(['allocatedQuantity']) || ((data.allocatedQuantity is int || data.allocatedQuantity is float) && data.allocatedQuantity >= 0 && data.allocatedQuantity <= 10000000))
+        && (!data.keys().hasAny(['distributedQuantity']) || ((data.distributedQuantity is int || data.distributedQuantity is float) && data.distributedQuantity >= 0 && data.distributedQuantity <= 10000000))
+        && (!data.keys().hasAny(['unitPerBeneficiary']) || ((data.unitPerBeneficiary is int || data.unitPerBeneficiary is float) && data.unitPerBeneficiary > 0 && data.unitPerBeneficiary <= 1000))
+        && data.isActive is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSchedule(data) {
+      return data.keys().hasAll([
+          'title', 'distributionDate', 'dayName', 'timeRange', 'location',
+          'items', 'totalPrice', 'isLocked', 'notificationSent', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'distributionDate', 'dayName', 'timeRange', 'location', 'ward', 'center',
+          'items', 'totalPrice', 'isLocked', 'notificationSent', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
+        && data.distributionDate is string && data.distributionDate.size() == 10 && data.distributionDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.dayName is string && data.dayName.size() >= 2 && data.dayName.size() <= 40
+        && data.timeRange is string && data.timeRange.size() >= 2 && data.timeRange.size() <= 60
+        && data.location is string && data.location.size() >= 2 && data.location.size() <= 180
+        && (!data.keys().hasAny(['ward']) || (data.ward is string && data.ward.size() <= 80))
+        && (!data.keys().hasAny(['center']) || (data.center is string && data.center.size() <= 120))
+        && data.items is list && data.items.size() <= 30
+        && (data.items.size() == 0 || data.items[0] is map)
+        && (data.totalPrice is int || data.totalPrice is float) && data.totalPrice >= 0 && data.totalPrice <= 10000000
+        && data.isLocked is bool
+        && data.notificationSent is bool
+        && data.createdBy is string && data.createdBy.size() >= 3 && data.createdBy.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBeneficiary(data) {
+      return data.keys().hasAll([
+          'cardNumber', 'qrToken', 'name', 'fatherName', 'motherName',
+          'nidNumber', 'phone', 'ownerUid', 'ownerEmail', 'status', 'registeredBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'cardNumber', 'qrToken', 'name', 'fatherName', 'motherName',
+          'nidNumber', 'phone', 'phoneVerified', 'ownerUid', 'ownerEmail', 'ward', 'center',
+          'nomineeName', 'nomineeRelation', 'nomineeNid', 'nomineePhone',
+          'photoUrl', 'status', 'rejectionReason', 'registeredBy', 'approvedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.cardNumber is string && data.cardNumber.size() >= 4 && data.cardNumber.size() <= 32 && data.cardNumber.matches('^[A-Z0-9\\-]+$')
+        && data.qrToken is string && data.qrToken.size() >= 8 && data.qrToken.size() <= 120
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && data.fatherName is string && data.fatherName.size() >= 2 && data.fatherName.size() <= 100
+        && data.motherName is string && data.motherName.size() >= 2 && data.motherName.size() <= 100
+        && isValidNid(data.nidNumber)
+        && data.phone is string && data.phone.size() == 11 && data.phone.matches('^01[0-9]{9}$')
+        && (!data.keys().hasAny(['phoneVerified']) || data.phoneVerified is bool)
+        && data.ownerUid is string && data.ownerUid.size() <= 128
+        && data.ownerEmail is string && data.ownerEmail.size() <= 160
+        && (!data.keys().hasAny(['ward']) || (data.ward is string && data.ward.size() <= 80))
+        && (!data.keys().hasAny(['center']) || (data.center is string && data.center.size() <= 120))
+        && (!data.keys().hasAny(['nomineeName']) || (data.nomineeName is string && data.nomineeName.size() <= 100))
+        && (!data.keys().hasAny(['nomineeRelation']) || (data.nomineeRelation is string && data.nomineeRelation.size() <= 40))
+        && (!data.keys().hasAny(['nomineeNid']) || (data.nomineeNid is string && (data.nomineeNid == '' || isValidNid(data.nomineeNid))))
+        && (!data.keys().hasAny(['nomineePhone']) || (data.nomineePhone is string && (data.nomineePhone == '' || data.nomineePhone.matches('^01[0-9]{9}$'))))
+        && (!data.keys().hasAny(['photoUrl']) || (
+          data.photoUrl is string
+          && data.photoUrl.size() <= 100000
+          && (data.photoUrl == '' || data.photoUrl.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$'))
+        ))
+        && data.status in ['pending', 'approved', 'rejected']
+        && (!data.keys().hasAny(['rejectionReason']) || (data.rejectionReason is string && data.rejectionReason.size() <= 250))
+        && data.registeredBy in ['citizen', 'admin', 'sub_admin']
+        && (!data.keys().hasAny(['approvedBy']) || (data.approvedBy is string && data.approvedBy.size() <= 160))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDistribution(data) {
+      return data.keys().hasAll([
+          'scheduleId', 'scheduleTitle', 'distributionDate', 'nidNumber', 'beneficiaryName',
+          'cardNumber', 'totalPrice', 'ownerUid', 'ownerEmail', 'confirmedByUid', 'confirmedByEmail', 'confirmedAt'
+        ])
+        && data.keys().hasOnly([
+          'scheduleId', 'scheduleTitle', 'distributionDate', 'nidNumber', 'beneficiaryName',
+          'cardNumber', 'totalPrice', 'collectedBy', 'collectorName', 'collectorNid',
+          'ownerUid', 'ownerEmail', 'confirmedByUid', 'confirmedByEmail', 'confirmedAt'
+        ])
+        && isValidId(data.scheduleId)
+        && data.scheduleTitle is string && data.scheduleTitle.size() >= 2 && data.scheduleTitle.size() <= 120
+        && data.distributionDate is string && data.distributionDate.size() == 10 && data.distributionDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && isValidNid(data.nidNumber)
+        && data.beneficiaryName is string && data.beneficiaryName.size() >= 2 && data.beneficiaryName.size() <= 100
+        && data.cardNumber is string && data.cardNumber.size() >= 4 && data.cardNumber.size() <= 32
+        && (data.totalPrice is int || data.totalPrice is float) && data.totalPrice >= 0 && data.totalPrice <= 10000000
+        && (!data.keys().hasAny(['collectedBy']) || data.collectedBy in ['beneficiary', 'nominee'])
+        && (!data.keys().hasAny(['collectorName']) || (data.collectorName is string && data.collectorName.size() <= 100))
+        && (!data.keys().hasAny(['collectorNid']) || (data.collectorNid is string && data.collectorNid.size() <= 17))
+        && data.ownerUid is string && data.ownerUid.size() <= 128
+        && data.ownerEmail is string && data.ownerEmail.size() <= 160
+        && data.confirmedByUid is string && data.confirmedByUid.size() >= 1 && data.confirmedByUid.size() <= 128
+        && data.confirmedByEmail is string && data.confirmedByEmail.size() >= 3 && data.confirmedByEmail.size() <= 160
+        && data.confirmedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+          'type', 'title', 'message', 'targetScope', 'targetEmail', 'createdBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'type', 'title', 'message', 'targetScope', 'targetEmail', 'targetNid', 'scheduleId', 'createdBy', 'createdAt'
+        ])
+        && data.type in ['distribution_announcement', 'delivery_confirmed', 'account_approved', 'account_rejected']
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 140
+        && data.message is string && data.message.size() >= 2 && data.message.size() <= 1200
+        && data.targetScope in ['all', 'user']
+        && data.targetEmail is string && data.targetEmail.size() <= 160
+        && (!data.keys().hasAny(['targetNid']) || (data.targetNid is string && data.targetNid.size() <= 17))
+        && (!data.keys().hasAny(['scheduleId']) || (data.scheduleId is string && data.scheduleId.size() <= 128))
+        && data.createdBy is string && data.createdBy.size() >= 3 && data.createdBy.size() <= 160
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStockLog(data) {
+      return data.keys().hasAll([
+          'type', 'productId', 'productName', 'quantity', 'createdBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'type', 'productId', 'productName', 'quantity', 'ward', 'note', 'createdBy', 'createdAt'
+        ])
+        && data.type in ['stock_in', 'distribution_deduct', 'adjustment']
+        && isValidId(data.productId)
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 100
+        && (data.quantity is int || data.quantity is float) && data.quantity >= -10000000 && data.quantity <= 10000000
+        && (!data.keys().hasAny(['ward']) || (data.ward is string && data.ward.size() <= 80))
+        && (!data.keys().hasAny(['note']) || (data.note is string && data.note.size() <= 200))
+        && data.createdBy is string && data.createdBy.size() >= 3 && data.createdBy.size() <= 160
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSmsLog(data) {
+      return data.keys().hasAll([
+          'recipientPhone', 'message', 'purpose', 'status', 'createdBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'recipientPhone', 'recipientName', 'message', 'purpose', 'status', 'provider', 'createdBy', 'createdAt'
+        ])
+        && data.recipientPhone is string && data.recipientPhone.size() == 11 && data.recipientPhone.matches('^01[0-9]{9}$')
+        && (!data.keys().hasAny(['recipientName']) || (data.recipientName is string && data.recipientName.size() <= 100))
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && data.purpose in ['schedule_alert', 'delivery_confirmed', 'otp', 'manual']
+        && data.status in ['sent', 'queued_gateway_unconfigured', 'failed']
+        && (!data.keys().hasAny(['provider']) || (data.provider is string && data.provider.size() <= 80))
+        && data.createdBy is string && data.createdBy.size() >= 3 && data.createdBy.size() <= 160
+        && data.createdAt is timestamp;
+    }
+
+    function isValidExpense(data) {
+      return data.keys().hasAll([
+          'title', 'amount', 'category', 'expenseDate', 'createdBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'amount', 'category', 'expenseDate', 'note', 'createdBy', 'createdAt'
+        ])
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
+        && (data.amount is int || data.amount is float) && data.amount >= 0 && data.amount <= 10000000
+        && data.category in ['transport', 'salary', 'utility', 'procurement', 'other']
+        && data.expenseDate is string && data.expenseDate.size() == 10 && data.expenseDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && (!data.keys().hasAny(['note']) || (data.note is string && data.note.size() <= 200))
+        && data.createdBy is string && data.createdBy.size() >= 3 && data.createdBy.size() <= 160
+        && data.createdAt is timestamp;
+    }
+
+    // ---------------------------------------------------------
+    // Collection Match Blocks
+    // ---------------------------------------------------------
+
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    match /admins/{adminEmail} {
+      allow get: if isVerifiedUser() && isValidEmailDocId(adminEmail) && (userEmail() == adminEmail || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidEmailDocId(adminEmail)
+        && isValidAdminUser(incoming())
+        && incoming().email == adminEmail
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidEmailDocId(adminEmail)
+        && isValidAdminUser(incoming())
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidEmailDocId(adminEmail);
+    }
+
+    match /subAdmins/{subAdminEmail} {
+      allow get: if isVerifiedUser() && isValidEmailDocId(subAdminEmail) && (userEmail() == subAdminEmail || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidEmailDocId(subAdminEmail)
+        && isValidSubAdminUser(incoming())
+        && incoming().email == subAdminEmail
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidEmailDocId(subAdminEmail)
+        && isValidSubAdminUser(incoming())
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidEmailDocId(subAdminEmail);
+    }
+
+    match /settings/{settingId} {
+      allow get: if isVerifiedUser() && settingId == 'program';
+      allow list: if false;
+      allow create: if isAdmin()
+        && settingId == 'program'
+        && isValidProgramSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && settingId == 'program'
+        && isValidProgramSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /products/{productId} {
+      allow get: if isVerifiedUser() && isValidId(productId);
+      allow list: if isStaff() || (isVerifiedUser() && resource.data.isActive == true);
+      allow create: if isAdmin()
+        && isValidId(productId)
+        && isValidProduct(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isStaff()
+        && isValidId(productId)
+        && isValidProduct(incoming())
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'distributedQuantity', 'updatedAt'])
+        );
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    match /schedules/{scheduleId} {
+      allow get: if isVerifiedUser() && isValidId(scheduleId);
+      allow list: if isStaff()
+        || (isVerifiedUser() && (resource.data.isLocked == false || resource.data.isLocked == true));
+      allow create: if isAdmin()
+        && isValidId(scheduleId)
+        && isValidSchedule(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaff()
+        && isValidId(scheduleId)
+        && isValidSchedule(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || incoming().diff(existing()).affectedKeys().hasOnly(['isLocked', 'notificationSent', 'updatedAt'])
+        );
+      allow delete: if isAdmin() && isValidId(scheduleId);
+    }
+
+    match /beneficiaries/{nidNumber} {
+      allow get: if isVerifiedUser() && isValidNid(nidNumber) && (
+        isStaff()
+        || resource.data.ownerUid == request.auth.uid
+        || resource.data.ownerEmail == userEmail()
+      );
+      allow list: if isVerifiedUser() && (
+        isStaff()
+        || resource.data.ownerUid == request.auth.uid
+        || resource.data.ownerEmail == userEmail()
+      );
+      allow create: if isVerifiedUser()
+        && isValidNid(nidNumber)
+        && isValidBeneficiary(incoming())
+        && incoming().nidNumber == nidNumber
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isStaff() && incoming().registeredBy in ['citizen', 'admin', 'sub_admin'])
+          || (
+            incoming().ownerUid == request.auth.uid
+            && incoming().ownerEmail == userEmail()
+            && incoming().status == 'pending'
+            && incoming().registeredBy == 'citizen'
+          )
+        );
+      allow update: if isVerifiedUser()
+        && isValidNid(nidNumber)
+        && isValidBeneficiary(incoming())
+        && incoming().nidNumber == existing().nidNumber
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isStaff()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'cardNumber', 'qrToken', 'name', 'fatherName', 'motherName', 'phone', 'phoneVerified', 'ownerEmail',
+              'ward', 'center', 'nomineeName', 'nomineeRelation', 'nomineeNid', 'nomineePhone',
+              'photoUrl', 'status', 'rejectionReason', 'approvedBy', 'updatedAt'
+            ])
+          )
+          || (
+            existing().ownerUid == request.auth.uid
+            && existing().status == 'rejected'
+            && incoming().status == 'pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'fatherName', 'motherName', 'phone', 'phoneVerified', 'ward', 'center',
+              'nomineeName', 'nomineeRelation', 'nomineeNid', 'nomineePhone',
+              'photoUrl', 'status', 'rejectionReason', 'updatedAt'
+            ])
+          )
+          || (
+            (existing().ownerUid == request.auth.uid || existing().ownerEmail == userEmail())
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'photoUrl', 'ward', 'center', 'nomineeName', 'nomineeRelation', 'nomineeNid', 'nomineePhone', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isStaff() && isValidNid(nidNumber);
+    }
+
+    match /distributions/{recordId} {
+      allow get: if isVerifiedUser() && isValidId(recordId) && (
+        isStaff()
+        || resource.data.ownerUid == request.auth.uid
+        || resource.data.ownerEmail == userEmail()
+      );
+      allow list: if isVerifiedUser() && (
+        isStaff()
+        || resource.data.ownerUid == request.auth.uid
+        || resource.data.ownerEmail == userEmail()
+      );
+      allow create: if isStaff()
+        && isValidId(recordId)
+        && isValidDistribution(incoming())
+        && recordId == incoming().scheduleId + '_' + incoming().nidNumber
+        && incoming().confirmedByUid == request.auth.uid
+        && incoming().confirmedByEmail == userEmail()
+        && incoming().confirmedAt == request.time
+        && get(/databases/$(database)/documents/schedules/$(incoming().scheduleId)).data.isLocked == false
+        && get(/databases/$(database)/documents/beneficiaries/$(incoming().nidNumber)).data.status == 'approved'
+        && incoming().ownerUid == get(/databases/$(database)/documents/beneficiaries/$(incoming().nidNumber)).data.ownerUid
+        && incoming().ownerEmail == get(/databases/$(database)/documents/beneficiaries/$(incoming().nidNumber)).data.ownerEmail;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isVerifiedUser() && isValidId(notificationId) && (
+        isStaff()
+        || resource.data.targetScope == 'all'
+        || resource.data.targetEmail == userEmail()
+      );
+      allow list: if isVerifiedUser() && (
+        isStaff()
+        || resource.data.targetScope == 'all'
+        || resource.data.targetEmail == userEmail()
+      );
+      allow create: if isStaff()
+        && isValidId(notificationId)
+        && isValidNotification(incoming())
+        && incoming().createdBy == userEmail()
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(notificationId)
+        && isValidNotification(incoming())
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isVerifiedUser()
+        && isValidId(notificationId)
+        && (
+          isStaff()
+          || (resource.data.targetScope == 'user' && resource.data.targetEmail == userEmail())
+        );
+    }
+
+    match /stockLogs/{logId} {
+      allow get, list: if isStaff();
+      allow create: if isStaff()
+        && isValidId(logId)
+        && isValidStockLog(incoming())
+        && incoming().createdBy == userEmail()
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /smsLogs/{logId} {
+      allow get, list: if isStaff();
+      allow create: if isStaff()
+        && isValidId(logId)
+        && isValidSmsLog(incoming())
+        && incoming().createdBy == userEmail()
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /expenses/{expenseId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(expenseId)
+        && isValidExpense(incoming())
+        && incoming().createdBy == userEmail()
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(expenseId);
+    }
+  }
+}

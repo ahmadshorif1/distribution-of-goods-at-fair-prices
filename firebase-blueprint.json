@@ -1,0 +1,652 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized system administrator mapped by verified email.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160,
+          "description": "Verified Google account email of the admin."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "addedBy": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "name", "addedBy", "createdAt"]
+    },
+    "SubAdminUser": {
+      "title": "SubAdminUser",
+      "description": "Authorized sub-admin / distribution officer mapped by verified email.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "assignedWard": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "dealerName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "beneficiaryQuota": {
+          "type": "integer"
+        },
+        "stockQuotaNote": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "addedBy": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "name", "assignedWard", "addedBy", "createdAt"]
+    },
+    "ProgramSettings": {
+      "title": "ProgramSettings",
+      "description": "Global fair-price distribution settings including brand name, monthly frequency, and non-secret SMS gateway status.",
+      "type": "object",
+      "properties": {
+        "brandName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "brandSubtitle": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "monthlyFrequency": {
+          "type": "integer"
+        },
+        "smsGatewayEnabled": {
+          "type": "boolean"
+        },
+        "smsProviderName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["brandName", "brandSubtitle", "monthlyFrequency", "updatedBy", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Fair-price commodity item with unit, subsidized price, and warehouse stock tracking.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "fairPrice": {
+          "type": "number"
+        },
+        "marketPrice": {
+          "type": "number"
+        },
+        "stockQuantity": {
+          "type": "number"
+        },
+        "allocatedQuantity": {
+          "type": "number"
+        },
+        "distributedQuantity": {
+          "type": "number"
+        },
+        "unitPerBeneficiary": {
+          "type": "number"
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["name", "unit", "fairPrice", "isActive", "updatedAt"]
+    },
+    "DistributionSchedule": {
+      "title": "DistributionSchedule",
+      "description": "Scheduled fair-price distribution day with lock/unlock state and product bundle.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "distributionDate": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "maxLength": 10
+        },
+        "dayName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "timeRange": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "location": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 180
+        },
+        "ward": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "center": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "items": {
+          "type": "array"
+        },
+        "totalPrice": {
+          "type": "number"
+        },
+        "isLocked": {
+          "type": "boolean"
+        },
+        "notificationSent": {
+          "type": "boolean"
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "title",
+        "distributionDate",
+        "dayName",
+        "timeRange",
+        "location",
+        "items",
+        "totalPrice",
+        "isLocked",
+        "notificationSent",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Beneficiary": {
+      "title": "Beneficiary",
+      "description": "Citizen beneficiary profile registered via National ID card details, optional portrait photo, OTP flag, and nominee NID.",
+      "type": "object",
+      "properties": {
+        "cardNumber": {
+          "type": "string",
+          "pattern": "^[A-Z0-9\\-]+$",
+          "maxLength": 32
+        },
+        "qrToken": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 120
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "fatherName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "motherName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "nidNumber": {
+          "type": "string",
+          "pattern": "^[0-9]{10,17}$",
+          "minLength": 10,
+          "maxLength": 17
+        },
+        "phone": {
+          "type": "string",
+          "pattern": "^01[0-9]{9}$",
+          "minLength": 11,
+          "maxLength": 11
+        },
+        "phoneVerified": {
+          "type": "boolean"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "ownerEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "ward": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "center": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "nomineeName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "nomineeRelation": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "nomineeNid": {
+          "type": "string",
+          "maxLength": 17
+        },
+        "nomineePhone": {
+          "type": "string",
+          "maxLength": 11
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 100000,
+          "description": "Optional compressed base64 portrait data URL for Smart ID Card."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"],
+          "maxLength": 20
+        },
+        "rejectionReason": {
+          "type": "string",
+          "maxLength": 250
+        },
+        "registeredBy": {
+          "type": "string",
+          "enum": ["citizen", "admin", "sub_admin"],
+          "maxLength": 20
+        },
+        "approvedBy": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "cardNumber",
+        "qrToken",
+        "name",
+        "fatherName",
+        "motherName",
+        "nidNumber",
+        "phone",
+        "ownerUid",
+        "ownerEmail",
+        "status",
+        "registeredBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DistributionRecord": {
+      "title": "DistributionRecord",
+      "description": "Immutable attendance and delivery confirmation record preventing duplicate collection.",
+      "type": "object",
+      "properties": {
+        "scheduleId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "scheduleTitle": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "distributionDate": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "maxLength": 10
+        },
+        "nidNumber": {
+          "type": "string",
+          "pattern": "^[0-9]{10,17}$",
+          "maxLength": 17
+        },
+        "beneficiaryName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "cardNumber": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "totalPrice": {
+          "type": "number"
+        },
+        "collectedBy": {
+          "type": "string",
+          "enum": ["beneficiary", "nominee"],
+          "maxLength": 20
+        },
+        "collectorName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "collectorNid": {
+          "type": "string",
+          "maxLength": 17
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "ownerEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "confirmedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "confirmedByEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "confirmedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "scheduleId",
+        "scheduleTitle",
+        "distributionDate",
+        "nidNumber",
+        "beneficiaryName",
+        "cardNumber",
+        "totalPrice",
+        "ownerUid",
+        "ownerEmail",
+        "confirmedByUid",
+        "confirmedByEmail",
+        "confirmedAt"
+      ]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Distribution announcements and individual delivery confirmation alerts.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["distribution_announcement", "delivery_confirmed", "account_approved", "account_rejected"],
+          "maxLength": 40
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "message": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 1200
+        },
+        "targetScope": {
+          "type": "string",
+          "enum": ["all", "user"],
+          "maxLength": 10
+        },
+        "targetEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "targetNid": {
+          "type": "string",
+          "maxLength": 17
+        },
+        "scheduleId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["type", "title", "message", "targetScope", "targetEmail", "createdBy", "createdAt"]
+    },
+    "StockLog": {
+      "title": "StockLog",
+      "description": "Warehouse inventory intake and automatic distribution deduction log.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["stock_in", "distribution_deduct", "adjustment"],
+          "maxLength": 30
+        },
+        "productId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "productName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "ward": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["type", "productId", "productName", "quantity", "createdBy", "createdAt"]
+    },
+    "SmsLog": {
+      "title": "SmsLog",
+      "description": "Audit log of SMS gateway dispatches for schedules, deliveries, and alerts.",
+      "type": "object",
+      "properties": {
+        "recipientPhone": {
+          "type": "string",
+          "pattern": "^01[0-9]{9}$",
+          "maxLength": 11
+        },
+        "recipientName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "purpose": {
+          "type": "string",
+          "enum": ["schedule_alert", "delivery_confirmed", "otp", "manual"],
+          "maxLength": 30
+        },
+        "status": {
+          "type": "string",
+          "enum": ["sent", "queued_gateway_unconfigured", "failed"],
+          "maxLength": 40
+        },
+        "provider": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["recipientPhone", "message", "purpose", "status", "createdBy", "createdAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Operational expenses, transport, salary, and procurement costs for financial accounting.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "amount": {
+          "type": "number"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["transport", "salary", "utility", "procurement", "other"],
+          "maxLength": 30
+        },
+        "expenseDate": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "maxLength": 10
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["title", "amount", "category", "expenseDate", "createdBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminEmail}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized admin accounts keyed by lowercase verified email."
+    },
+    "/subAdmins/{subAdminEmail}": {
+      "schema": { "$ref": "#/entities/SubAdminUser" },
+      "description": "Authorized sub-admin accounts with ward dealer & quota metadata."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/ProgramSettings" },
+      "description": "Program-wide configuration including brand, monthly frequency, and SMS gateway toggle."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Fair-price commodities, pricing catalog, and warehouse stock quantities."
+    },
+    "/schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/DistributionSchedule" },
+      "description": "Distribution schedule days with lock/unlock state and product totals."
+    },
+    "/beneficiaries/{nidNumber}": {
+      "schema": { "$ref": "#/entities/Beneficiary" },
+      "description": "Beneficiary NID registrations, waiting list, nominee details, and approved smart cards keyed by NID."
+    },
+    "/distributions/{recordId}": {
+      "schema": { "$ref": "#/entities/DistributionRecord" },
+      "description": "Immutable per-schedule-per-NID delivery confirmation log keyed by scheduleId_nidNumber."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Broadcast distribution schedules and individual delivery confirmation alerts."
+    },
+    "/stockLogs/{logId}": {
+      "schema": { "$ref": "#/entities/StockLog" },
+      "description": "Warehouse inventory intake and QR deduction ledger."
+    },
+    "/smsLogs/{logId}": {
+      "schema": { "$ref": "#/entities/SmsLog" },
+      "description": "SMS gateway dispatch audit logs."
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Operational expense ledger for net profit calculation."
+    }
+  }
+}
