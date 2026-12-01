@@ -54,6 +54,7 @@ import {
   formatTimestamp,
   generateCardNumber,
   generateQrToken,
+  normalizeDigits,
   normalizeEmail,
 } from '../utils/helpers';
 import { BrandMark } from './BrandMark';
@@ -815,7 +816,7 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
               inputMode="numeric"
               required
               value={nidNumber}
-              onChange={(e) => setNidNumber(e.target.value.replace(/\D/g, ''))}
+              onChange={(e) => setNidNumber(normalizeDigits(e.target.value).replace(/\D/g, ''))}
               placeholder="১০, ১৩ বা ১৭ ডিজিটের নম্বর"
               className={`${darkInput} font-mono`}
             />
@@ -834,7 +835,7 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
                 maxLength={11}
                 value={phone}
                 onChange={(e) => {
-                  const next = e.target.value.replace(/\D/g, '');
+                  const next = normalizeDigits(e.target.value).replace(/\D/g, '');
                   setPhone(next);
                   if (next !== phone) {
                     setPhoneVerified(false);

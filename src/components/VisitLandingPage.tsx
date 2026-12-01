@@ -22,6 +22,7 @@ import {
 import { BrandMark } from './BrandMark';
 import { PWAInstallButton } from './PWAInstallButton';
 import { VALIDATION_RULES } from '../types';
+import { normalizeBdPhone, normalizeDigits } from '../utils/helpers';
 import heroDistributionImg from '../assets/images/fair_price_distribution_hero_1795921773198.jpg';
 
 export interface CitizenAuthPayload {
@@ -84,13 +85,10 @@ const NAV_PREVIEWS: Record<
   },
 };
 
-function normalizeBdPhone(raw: string): string {
-  const digits = raw.replace(/[^\d]/g, '');
-  if (digits.startsWith('8801') && digits.length === 13) {
-    return digits.slice(2);
-  }
-  return digits;
-}
+const canUseSameOriginRedirect =
+  typeof window !== 'undefined' &&
+  (window.location.hostname.endsWith('.firebaseapp.com') ||
+    window.location.hostname.endsWith('.web.app'));
 
 export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
   brandName,
@@ -130,7 +128,7 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
     onDismissAuthError?.();
 
     const cleanName = nidName.trim();
-    const cleanNid = nidNumber.replace(/[^\d]/g, '').trim();
+    const cleanNid = normalizeDigits(nidNumber).replace(/[^\d]/g, '').trim();
     const cleanPhone = normalizeBdPhone(mobileNumber.trim());
 
     if (cleanName.length < 2 || cleanName.length > VALIDATION_RULES.NAME_MAX) {
@@ -320,42 +318,6 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
         </div>
       </header>
 
-      {authError && (
-        <div
-          role="alert"
-          className="relative z-30 mx-auto mt-4 w-full max-w-7xl px-4 sm:px-6 lg:px-8"
-        >
-          <div className="rounded-2xl border border-rose-500/60 bg-rose-950/90 p-3.5 sm:p-4 text-xs sm:text-sm text-rose-100 shadow-[0_0_25px_rgba(244,63,94,0.3)] backdrop-blur-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-start gap-2.5">
-              <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
-              <div className="space-y-2">
-                <p className="font-medium leading-relaxed">{authError}</p>
-                {authError.includes('পপ-আপ') && onRedirectLogin && (
-                  <button
-                    type="button"
-                    onClick={onRedirectLogin}
-                    disabled={authLoading}
-                    className="inline-flex items-center rounded-lg border border-cyan-400/50 bg-cyan-950/80 px-3 py-1.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-900/80 disabled:opacity-60 transition-colors cursor-pointer"
-                  >
-                    পপ-আপ ছাড়া সরাসরি গুগল পেজে গিয়ে লগইন করুন →
-                  </button>
-                )}
-              </div>
-            </div>
-            {onDismissAuthError && (
-              <button
-                type="button"
-                onClick={onDismissAuthError}
-                className="self-end sm:self-center rounded-lg border border-rose-500/40 p-1.5 text-rose-300 hover:text-white cursor-pointer"
-                aria-label="বার্তা বন্ধ করুন"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
       {activePreview && (
         <div className="relative z-25 mx-auto mt-4 w-full max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="rounded-2xl border border-cyan-400/40 bg-[#06163a]/95 p-4 sm:p-5 backdrop-blur-xl shadow-[0_0_30px_rgba(6,182,212,0.25)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -515,8 +477,23 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
 
               {combinedCardError && (
                 <div className="rounded-xl border border-rose-500/40 bg-rose-950/60 p-3 text-xs text-rose-200 space-y-2">
-                  <p className="leading-relaxed">{combinedCardError}</p>
-                  {combinedCardError.includes('পপ-আপ') && onRedirectLogin && (
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2">
+                      <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+                      <p className="leading-relaxed">{combinedCardError}</p>
+                    </div>
+                    {onDismissAuthError && !localError && (
+                      <button
+                        type="button"
+                        onClick={onDismissAuthError}
+                        className="rounded-lg p-1 text-rose-300 hover:text-white cursor-pointer shrink-0"
+                        aria-label="বার্তা বন্ধ করুন"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  {canUseSameOriginRedirect && combinedCardError.includes('পপ-আপ') && onRedirectLogin && (
                     <button
                       type="button"
                       onClick={onRedirectLogin}
@@ -568,7 +545,7 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
                       maxLength={17}
                       value={nidNumber}
                       onChange={(e) => {
-                        setNidNumber(e.target.value.replace(/[^\d]/g, ''));
+                        setNidNumber(normalizeDigits(e.target.value).replace(/[^\d]/g, ''));
                         setLocalError(null);
                       }}
                       placeholder="NID Number (যেমন: 1995123456789)"
@@ -593,7 +570,7 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
                       maxLength={14}
                       value={mobileNumber}
                       onChange={(e) => {
-                        setMobileNumber(e.target.value);
+                        setMobileNumber(normalizeDigits(e.target.value));
                         setLocalError(null);
                       }}
                       placeholder="01XXXXXXXXX"

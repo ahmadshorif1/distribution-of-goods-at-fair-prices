@@ -27,6 +27,7 @@ import {
 } from './firebase';
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
+  BOOTSTRAPPED_ADMIN_PROFILE,
   DEFAULT_SETTINGS,
   type AppNotification,
   type Beneficiary,
@@ -41,7 +42,7 @@ import {
   type UserRole,
   type Expense,
 } from './types';
-import { normalizeEmail } from './utils/helpers';
+import { normalizeBdPhone, normalizeDigits, normalizeEmail } from './utils/helpers';
 import { hashPasswordOnServer } from './services/gateway';
 import { cacheOfflineVerificationData } from './hooks/useOfflineScanQueue';
 import { BrandMark } from './components/BrandMark';
@@ -55,11 +56,11 @@ import {
 } from './components/VisitLandingPage';
 
 function normalizePhoneInput(raw: string): string {
-  const digits = raw.replace(/[^\d]/g, '');
-  if (digits.startsWith('8801') && digits.length === 13) {
-    return digits.slice(2);
-  }
-  return digits;
+  return normalizeBdPhone(raw);
+}
+
+function normalizeAdminName(raw: string): string {
+  return raw.replace(/\./g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
 }
 
 function readLocalCitizenAccount(email: string): CitizenAccount | null {
@@ -161,14 +162,14 @@ export default function App() {
     return `লগইন সম্পন্ন হয়নি (${code || message || 'অজানা ত্রুটি'})। অনুগ্রহ করে ব্রাউজারে পপ-আপ অনুমতি দিয়ে পুনরায় চেষ্টা করুন।`;
   };
 
-  // Startup connection validation & pending redirect auth resolution
+  // Startup connection validation & pending redirect auth cleanup
   useEffect(() => {
     testConnection();
     resolveGoogleRedirectResult()
       .then(({ result, wasPending }) => {
         if (wasPending && !result && !auth.currentUser) {
           setAuthError(
-            'রিডাইরেক্ট লগইন থেকে ফিরে সেশন পাওয়া যায়নি (ব্রাউজার Third-party cookies ব্লক করেছে)। অনুগ্রহ করে পপ-আপ অনুমতি দিয়ে "Sign Up with Google" বা "Login" বাটনে ক্লিক করুন।'
+            'অনুগ্রহ করে ব্রাউজারে পপ-আপ অনুমতি দিয়ে সরাসরি "Sign Up with Google" বা "Login with Google" বাটনে ক্লিক করে লগইন করুন।'
           );
         }
       })
@@ -227,8 +228,26 @@ export default function App() {
 
           if (pendingStaffAuth) {
             const cleanName = pendingStaffAuth.nidName.trim();
-            const cleanNid = pendingStaffAuth.nidNumber.trim();
+            const cleanNid = normalizeDigits(pendingStaffAuth.nidNumber).replace(/[^\d]/g, '').trim();
             const cleanPhone = normalizePhoneInput(pendingStaffAuth.phone);
+
+            if (email === BOOTSTRAPPED_ADMIN_EMAIL) {
+              const nameMatches =
+                normalizeAdminName(cleanName) === normalizeAdminName(BOOTSTRAPPED_ADMIN_PROFILE.name);
+              const nidMatches = cleanNid === BOOTSTRAPPED_ADMIN_PROFILE.nidNumber;
+              const phoneMatches = cleanPhone === BOOTSTRAPPED_ADMIN_PROFILE.phone;
+
+              if (!nameMatches || !nidMatches || !phoneMatches) {
+                setAuthError(
+                  'অ্যাডমিন অ্যাকাউন্টের নাম, NID নম্বর বা মোবাইল নম্বর (পাসওয়ার্ড) সঠিক নয়! অনুগ্রহ করে অ্যাডমিনের সঠিক তথ্য দিয়ে চেষ্টা করুন।'
+                );
+                await signOutUser();
+                setCitizenAccount(null);
+                setUser(null);
+                return;
+              }
+            }
+
             const hashRes = await hashPasswordOnServer(cleanPhone);
 
             staffAccountRecord = {
@@ -286,7 +305,7 @@ export default function App() {
         if (pendingAuth) {
           pendingCitizenAuthRef.current = null;
           const cleanName = pendingAuth.nidName.trim();
-          const cleanNid = pendingAuth.nidNumber.trim();
+          const cleanNid = normalizeDigits(pendingAuth.nidNumber).replace(/[^\d]/g, '').trim();
           const cleanPhone = normalizePhoneInput(pendingAuth.phone);
 
           // 1. Check if this citizen already exists in /beneficiaries (including Admin/Sub-Admin registered records)

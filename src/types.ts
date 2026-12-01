@@ -196,6 +196,13 @@ export interface OfflineQueuedScan {
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'ahmadshorif00001@gmail.com';
 
+export const BOOTSTRAPPED_ADMIN_PROFILE = {
+  email: BOOTSTRAPPED_ADMIN_EMAIL,
+  name: 'MD. HUMAUN KOBIR SHORIF',
+  nidNumber: '9550745864',
+  phone: '01756447869',
+} as const;
+
 // Validation constants synchronized verbatim with firebase-blueprint.json & firestore.rules
 export const VALIDATION_RULES = {
   NID_REGEX: /^[0-9]{10,17}$/,

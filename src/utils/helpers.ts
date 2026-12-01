@@ -96,6 +96,23 @@ export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
+const BENGALI_DIGITS = '০১২৩৪৫৬৭৮৯';
+
+export function normalizeDigits(raw: string): string {
+  return raw.replace(/[০-৯]/g, (ch) => {
+    const idx = BENGALI_DIGITS.indexOf(ch);
+    return idx >= 0 ? String(idx) : ch;
+  });
+}
+
+export function normalizeBdPhone(raw: string): string {
+  const digits = normalizeDigits(raw).replace(/[^\d]/g, '');
+  if (digits.startsWith('8801') && digits.length === 13) {
+    return digits.slice(2);
+  }
+  return digits;
+}
+
 export async function compressPortraitImage(file: File, maxSize = 180): Promise<string> {
   if (!file.type.startsWith('image/')) {
     throw new Error('শুধুমাত্র ছবি ফাইল (JPG, PNG, WebP) নির্বাচন করুন।');
