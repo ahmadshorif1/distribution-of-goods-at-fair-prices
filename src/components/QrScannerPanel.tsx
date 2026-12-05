@@ -43,6 +43,7 @@ import {
   useOfflineScanQueue,
 } from '../hooks/useOfflineScanQueue';
 import { sendSmsAndLog } from '../services/gateway';
+import { recordAuditLog } from '../services/auditService';
 
 interface QrScannerPanelProps {
   schedules: DistributionSchedule[];
@@ -53,6 +54,8 @@ interface QrScannerPanelProps {
   smsProviderName?: string;
   staffEmail: string;
   staffUid: string;
+  actorRole?: 'admin' | 'sub_admin';
+  restrictedWard?: string;
   theme?: 'light' | 'dark';
 }
 
@@ -90,6 +93,8 @@ export const QrScannerPanel: React.FC<QrScannerPanelProps> = ({
   smsProviderName = 'স্থানীয় SMS গেটওয়ে',
   staffEmail,
   staffUid,
+  actorRole = 'admin',
+  restrictedWard,
   theme = 'dark',
 }) => {
   const isDark = theme === 'dark';
@@ -119,6 +124,7 @@ export const QrScannerPanel: React.FC<QrScannerPanelProps> = ({
   const [isProcessing, setIsProcessing] = useState(false);
   const [scanOutcome, setScanOutcome] = useState<ScanOutcome | null>(null);
   const [collectorMode, setCollectorMode] = useState<'beneficiary' | 'nominee'>('beneficiary');
+  const [attendanceChecked, setAttendanceChecked] = useState(true);
 
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const scannerContainerId = 'qr-reader-viewport';
@@ -172,6 +178,17 @@ export const QrScannerPanel: React.FC<QrScannerPanelProps> = ({
         kind: 'error',
         title: 'কোনো বিতরণ সময়সূচি নির্বাচন করা হয়নি',
         message: 'উপস্থিতি যাচাই করার জন্য প্রথমে একটি বিতরণ দিবস নির্বাচন করুন।',
+      });
+      return;
+    }
+
+    if (selectedSchedule.status === 'cancelled') {
+      setScanOutcome({
+        kind: 'error',
+        title: 'বিতরণ সময়সূচিটি বাতিল করা হয়েছে',
+        message: selectedSchedule.cancellationReason
+          ? `কারণ: ${selectedSchedule.cancellationReason}`
+          : 'এই বিতরণ দিবসটি অ্যাডমিন কর্তৃক বাতিল করা হয়েছে। এখানে পণ্য বিতরণ করা যাবে না।',
       });
       return;
     }
@@ -231,6 +248,31 @@ export const QrScannerPanel: React.FC<QrScannerPanelProps> = ({
       });
       return;
     }
+
+    if (beneficiary.isSuspended) {
+      setScanOutcome({
+        kind: 'error',
+        title: 'গ্রাহকের অ্যাকাউন্ট স্থগিত (Suspended) করা আছে',
+        message: `${beneficiary.name} (NID: ${beneficiary.nidNumber})-এর অ্যাকাউন্ট স্থগিত রয়েছে${beneficiary.suspensionReason ? ` — কারণ: ${beneficiary.suspensionReason}` : ''}। পুনরায় সক্রিয় না করা পর্যন্ত পণ্য বিতরণ করা যাবে না।`,
+      });
+      return;
+    }
+
+    if (
+      restrictedWard &&
+      beneficiary.ward &&
+      beneficiary.ward.trim() !== '' &&
+      beneficiary.ward.trim() !== restrictedWard.trim()
+    ) {
+      setScanOutcome({
+        kind: 'error',
+        title: 'অন্য এলাকার গ্রাহক',
+        message: `এই গ্রাহক "${beneficiary.ward}" এলাকার নিবন্ধিত। আপনার নির্ধারিত এলাকা "${restrictedWard}"।`,
+      });
+      return;
+    }
+
+    setAttendanceChecked(true);
 
     const recordId = `${selectedSchedule.id}_${beneficiary.nidNumber}`;
 
@@ -510,6 +552,15 @@ export const QrScannerPanel: React.FC<QrScannerPanelProps> = ({
         });
         await logBatch.commit().catch(() => {});
       }
+
+      void recordAuditLog({
+        category: 'distribution',
+        action: 'উপস্থিতি ও পণ্য বিতরণ কনফার্ম',
+        details: `${beneficiary.name} (NID: ${beneficiary.nidNumber}) · ${schedule.title} (${schedule.distributionDate}) · ${formatCurrency(schedule.totalPrice)}${chosenMode === 'nominee' ? ` · প্রতিনিধি: ${collectorName}` : ''}`,
+        actorEmail: staffEmail,
+        actorRole,
+        targetId: beneficiary.nidNumber,
+      });
 
       const collectorNote =
         chosenMode === 'nominee'
@@ -960,9 +1011,48 @@ export const QrScannerPanel: React.FC<QrScannerPanelProps> = ({
                   </div>
                 </div>
 
+                {/* Previous Distribution Records Preview */}
+                {(() => {
+                  const prevRecords = distributions.filter(
+                    (d) => d.nidNumber === scanOutcome.beneficiary.nidNumber
+                  );
+                  return (
+                    <div className="rounded-xl border border-cyan-400/25 bg-[#081228] p-3 text-xs space-y-1">
+                      <p className="font-semibold text-cyan-200">
+                        পূর্ববর্তী বিতরণ ইতিহাস: {prevRecords.length} বার
+                      </p>
+                      {prevRecords.length === 0 ? (
+                        <p className="text-[11px] text-slate-400">
+                          এই গ্রাহক প্রথমবারের মতো পণ্য গ্রহণ করছেন।
+                        </p>
+                      ) : (
+                        <div className="space-y-0.5 max-h-20 overflow-y-auto text-[11px] text-slate-300">
+                          {prevRecords.slice(0, 3).map((pr) => (
+                            <div key={pr.id} className="flex justify-between gap-2 font-mono">
+                              <span className="truncate">{pr.distributionDate} · {pr.scheduleTitle}</span>
+                              <span className="text-emerald-300 shrink-0">{formatCurrency(pr.totalPrice)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* Explicit Attendance Confirmation Checkbox */}
+                <label className="flex items-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-100 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={attendanceChecked}
+                    onChange={(e) => setAttendanceChecked(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-600 bg-slate-800 text-emerald-500"
+                  />
+                  <span>গ্রাহক / প্রতিনিধির সরাসরি উপস্থিতি ও ছবি যাচাই সম্পন্ন হয়েছে</span>
+                </label>
+
                 <button
                   type="button"
-                  disabled={isProcessing}
+                  disabled={isProcessing || !attendanceChecked}
                   onClick={() =>
                     confirmDelivery(scanOutcome.beneficiary, scanOutcome.schedule)
                   }

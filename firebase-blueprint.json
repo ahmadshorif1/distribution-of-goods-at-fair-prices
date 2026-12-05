@@ -16,11 +16,80 @@
           "minLength": 2,
           "maxLength": 100
         },
+        "nidNumber": {
+          "type": "string",
+          "pattern": "^[0-9]{10,17}$",
+          "minLength": 10,
+          "maxLength": 17,
+          "description": "National ID number used to verify admin login."
+        },
+        "phone": {
+          "type": "string",
+          "pattern": "^01[0-9]{9}$",
+          "minLength": 11,
+          "maxLength": 11,
+          "description": "11-digit BD mobile number used as admin login password."
+        },
+        "altPhone": {
+          "type": "string",
+          "pattern": "^(|01[0-9]{9})$",
+          "maxLength": 11,
+          "description": "Optional alternate 11-digit BD mobile number."
+        },
+        "designation": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "fatherName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "motherName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "dateOfBirth": {
+          "type": "string",
+          "pattern": "^(|[0-9]{4}-[0-9]{2}-[0-9]{2})$",
+          "maxLength": 10
+        },
+        "bloodGroup": {
+          "type": "string",
+          "enum": ["", "A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"],
+          "maxLength": 3
+        },
+        "contactEmail": {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^(|[^/\\s@]+@[^/\\s@]+\\.[^/\\s@]+)$",
+          "description": "Optional editable contact email separate from the Google sign-in email."
+        },
+        "officeName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 100000,
+          "description": "Optional compressed base64 profile portrait data URL."
+        },
         "addedBy": {
           "type": "string",
           "maxLength": 160
         },
         "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
           "type": "string",
           "format": "date-time"
         }
@@ -41,6 +110,20 @@
           "type": "string",
           "minLength": 2,
           "maxLength": 100
+        },
+        "nidNumber": {
+          "type": "string",
+          "pattern": "^[0-9]{10,17}$",
+          "minLength": 10,
+          "maxLength": 17,
+          "description": "National ID number used to verify sub-admin login."
+        },
+        "phone": {
+          "type": "string",
+          "pattern": "^01[0-9]{9}$",
+          "minLength": 11,
+          "maxLength": 11,
+          "description": "11-digit BD mobile number used as sub-admin login password."
         },
         "assignedWard": {
           "type": "string",
@@ -657,6 +740,47 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable login history and administrative/sub-admin activity audit record.",
+      "type": "object",
+      "properties": {
+        "category": {
+          "type": "string",
+          "enum": ["login", "logout", "user_management", "sub_admin", "product", "schedule", "distribution", "notification", "settings", "backup", "profile"]
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "details": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "actorEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "actorRole": {
+          "type": "string",
+          "enum": ["admin", "sub_admin", "citizen"]
+        },
+        "targetId": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAtIso": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["category", "action", "details", "actorEmail", "actorRole", "createdAt"]
     }
   },
   "firestore": {
@@ -666,31 +790,31 @@
     },
     "/subAdmins/{subAdminEmail}": {
       "schema": { "$ref": "#/entities/SubAdminUser" },
-      "description": "Authorized sub-admin accounts with ward dealer & quota metadata."
+      "description": "Authorized sub-admin accounts with ward dealer, permissions, suspension & quota metadata."
     },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/ProgramSettings" },
-      "description": "Program-wide configuration including brand, monthly frequency, and SMS gateway toggle."
+      "description": "Program-wide configuration including brand, monthly frequency, SMS gateway, and admin-only approval toggle."
     },
     "/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },
-      "description": "Fair-price commodities, pricing catalog, and warehouse stock quantities."
+      "description": "Fair-price commodities, pricing catalog, optional images, and warehouse stock quantities."
     },
     "/schedules/{scheduleId}": {
       "schema": { "$ref": "#/entities/DistributionSchedule" },
-      "description": "Distribution schedule days with lock/unlock state and product totals."
+      "description": "Distribution schedule days with lock/unlock state, status/cancellation, and product totals."
     },
     "/beneficiaries/{nidNumber}": {
       "schema": { "$ref": "#/entities/Beneficiary" },
-      "description": "Beneficiary NID registrations, waiting list, nominee details, and approved smart cards keyed by NID."
+      "description": "Beneficiary NID registrations, waiting list, correction requests, suspension, nominee details, and smart cards keyed by NID."
     },
     "/distributions/{recordId}": {
       "schema": { "$ref": "#/entities/DistributionRecord" },
-      "description": "Immutable per-schedule-per-NID delivery confirmation log keyed by scheduleId_nidNumber."
+      "description": "Immutable per-schedule-per-NID attendance & delivery confirmation log keyed by scheduleId_nidNumber."
     },
     "/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/Notification" },
-      "description": "Broadcast distribution schedules and individual delivery confirmation alerts."
+      "description": "Broadcast, area-based, and selected-user notifications."
     },
     "/stockLogs/{logId}": {
       "schema": { "$ref": "#/entities/StockLog" },
@@ -707,6 +831,10 @@
     "/citizenAccounts/{accountEmail}": {
       "schema": { "$ref": "#/entities/CitizenAccount" },
       "description": "Verified citizen signup accounts keyed by lowercase Google email."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable login and staff activity audit logs."
     }
   }
 }

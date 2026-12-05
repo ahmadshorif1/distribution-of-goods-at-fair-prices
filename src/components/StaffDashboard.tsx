@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   ArrowRight,
+  Ban,
   BarChart3,
   Bell,
   BellRing,
@@ -61,16 +63,22 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import {
+  DEFAULT_SUB_ADMIN_PERMISSIONS,
   VALIDATION_RULES,
   type AppNotification,
+  type AuditActionCategory,
+  type AuditLogEntry,
   type Beneficiary,
   type DistributionRecord,
   type DistributionSchedule,
+  type NotificationType,
   type Product,
+  type AdminProfile,
   type ProgramSettings,
   type ScheduleItem,
   type SmsLog,
   type StockLog,
+  type SubAdminPermissions,
   type SubAdminUser,
   type UserRole,
   type Expense,
@@ -82,6 +90,8 @@ import {
   generateCardNumber,
   generateQrToken,
   getBengaliDayName,
+  normalizeBdPhone,
+  normalizeDigits,
   normalizeEmail,
 } from '../utils/helpers';
 import {
@@ -93,7 +103,11 @@ import { DigitalIdCard } from './DigitalIdCard';
 import { PWAInstallButton } from './PWAInstallButton';
 import { QrScannerPanel } from './QrScannerPanel';
 import { EditBeneficiaryModal } from './EditBeneficiaryModal';
+import { AdminProfileModal } from './AdminProfileModal';
+import { AdminExtraReportsPanel } from './AdminExtraReportsPanel';
+import { SecurityAuditBackupPanel } from './SecurityAuditBackupPanel';
 import { useNotificationReadState } from '../hooks/useNotificationReadState';
+import { recordAuditLog } from '../services/auditService';
 import {
   getPushPermission,
   requestPushPermission,
@@ -105,7 +119,9 @@ import {
   syncFirebaseToSupabase,
   SUPABASE_SQL_SCHEMA,
   SUPABASE_SQL_EDITOR_URL,
+  SUPABASE_TABLE_EDITOR_URL,
   SUPABASE_PROJECT_REF,
+  type SupabaseTableCounts,
 } from '../services/supabase';
 
 export type StaffTab =
@@ -124,6 +140,8 @@ interface StaffDashboardProps {
   role: Exclude<UserRole, 'citizen'>;
   staffUid: string;
   staffEmail: string;
+  adminProfile?: AdminProfile | null;
+  onAdminProfileUpdated?: (updated: AdminProfile) => void;
   settings: ProgramSettings;
   products: Product[];
   schedules: DistributionSchedule[];
@@ -131,6 +149,8 @@ interface StaffDashboardProps {
   distributions: DistributionRecord[];
   notifications: AppNotification[];
   subAdmins: SubAdminUser[];
+  auditLogs?: AuditLogEntry[];
+  onRefreshAuditLogs?: () => void;
   stockLogs?: StockLog[];
   smsLogs?: SmsLog[];
   expenses?: Expense[];
@@ -145,6 +165,8 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   role,
   staffUid,
   staffEmail,
+  adminProfile = null,
+  onAdminProfileUpdated,
   settings,
   products,
   schedules,
@@ -152,6 +174,8 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   distributions,
   notifications,
   subAdmins,
+  auditLogs = [],
+  onRefreshAuditLogs,
   stockLogs = [],
   smsLogs = [],
   expenses = [],
@@ -163,9 +187,20 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 }) => {
   const isAdmin = role === 'admin';
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [showAdminProfileModal, setShowAdminProfileModal] = useState(false);
   const [lang, setLang] = useState<'bn' | 'en'>('bn');
   const [notifMenuOpen, setNotifMenuOpen] = useState(false);
   const [globalSearch, setGlobalSearch] = useState('');
+
+  const adminDisplayName = adminProfile?.name?.trim() || (lang === 'bn' ? 'সুপার অ্যাডমিন' : 'Super Admin');
+  const adminDesignation = adminProfile?.designation?.trim() || (lang === 'bn' ? 'সুপার অ্যাডমিন' : 'Super Admin');
+  const adminInitials =
+    adminProfile?.name
+      ?.trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((part) => part[0]?.toUpperCase() || '')
+      .join('') || (isAdmin ? 'AD' : 'SA');
 
   // Financial & Profit state & calculations
   const [expTitle, setExpTitle] = useState('');
@@ -282,22 +317,44 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 
   // Supabase Integration & Sync State
   const [supabaseStatusMsg, setSupabaseStatusMsg] = useState<string | null>(null);
+  const [supabaseStatusTone, setSupabaseStatusTone] = useState<'success' | 'warn' | 'error'>('success');
+  const [supabaseTablesExist, setSupabaseTablesExist] = useState<boolean | null>(null);
+  const [supabaseCounts, setSupabaseCounts] = useState<SupabaseTableCounts | null>(null);
   const [supabaseTesting, setSupabaseTesting] = useState(false);
   const [supabaseSyncing, setSupabaseSyncing] = useState(false);
   const [copiedSql, setCopiedSql] = useState(false);
 
-  const handleTestSupabase = async () => {
+  const refreshSupabaseStatus = async (notify = false) => {
     setSupabaseTesting(true);
-    setSupabaseStatusMsg(null);
     try {
       const res = await testSupabaseConnection();
       setSupabaseStatusMsg(res.message);
-      if (res.ok) {
-        showSuccess(res.message);
+      setSupabaseTablesExist(Boolean(res.tablesExist));
+      if (res.counts) {
+        setSupabaseCounts(res.counts);
+      }
+      if (!res.ok) {
+        setSupabaseStatusTone('error');
+      } else if (res.tablesExist) {
+        setSupabaseStatusTone('success');
+        if (notify) showSuccess(res.message);
+      } else {
+        setSupabaseStatusTone('warn');
       }
     } finally {
       setSupabaseTesting(false);
     }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'settings' && role === 'admin' && supabaseTablesExist === null && !supabaseTesting) {
+      void refreshSupabaseStatus(false);
+    }
+  }, [activeTab, role]);
+
+  const handleTestSupabase = async () => {
+    setSupabaseStatusMsg(null);
+    await refreshSupabaseStatus(true);
   };
 
   const handleSyncToSupabase = async () => {
@@ -314,26 +371,57 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
       );
       setSupabaseStatusMsg(res.message);
       if (res.ok) {
+        setSupabaseStatusTone('success');
+        setSupabaseTablesExist(true);
         showSuccess(res.message);
+        const latest = await testSupabaseConnection();
+        if (latest.counts) {
+          setSupabaseCounts(latest.counts);
+        }
+      } else if (res.needsSchemaRun) {
+        setSupabaseStatusTone('warn');
+        setSupabaseTablesExist(false);
+      } else {
+        setSupabaseStatusTone('error');
       }
     } finally {
       setSupabaseSyncing(false);
     }
   };
 
-  const handleCopySqlSchema = () => {
-    navigator.clipboard.writeText(SUPABASE_SQL_SCHEMA);
+  const handleCopySqlSchema = async () => {
+    try {
+      await navigator.clipboard.writeText(SUPABASE_SQL_SCHEMA);
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = SUPABASE_SQL_SCHEMA;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
+    }
     setCopiedSql(true);
     showSuccess('সুপাবেজ SQL DDL স্ক্রিপ্ট ক্লিপবোর্ডে কপি হয়েছে!');
     setTimeout(() => setCopiedSql(false), 3000);
   };
 
-  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>('all');
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | 'pending' | 'approved' | 'rejected' | 'suspended' | 'correction'
+  >('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [showAddBeneficiary, setShowAddBeneficiary] = useState(false);
   const [previewCardUser, setPreviewCardUser] = useState<Beneficiary | null>(null);
   const [rejectTarget, setRejectTarget] = useState<Beneficiary | null>(null);
   const [rejectReason, setRejectReason] = useState('');
+  const [correctionTarget, setCorrectionTarget] = useState<Beneficiary | null>(null);
+  const [correctionNote, setCorrectionNote] = useState('');
+  const [correctionSaving, setCorrectionSaving] = useState(false);
+  const [suspendTarget, setSuspendTarget] = useState<Beneficiary | null>(null);
+  const [suspendReason, setSuspendReason] = useState('');
+  const [suspendSaving, setSuspendSaving] = useState(false);
   const [selectedPreviewNid, setSelectedPreviewNid] = useState<string>('');
 
   const [bName, setBName] = useState('');
@@ -369,24 +457,44 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   const [pMarketPrice, setPMarketPrice] = useState('');
   const [pStockQty, setPStockQty] = useState('');
   const [pUnitPerBen, setPUnitPerBen] = useState('1');
+  const [pImageUrl, setPImageUrl] = useState('');
+  const [pNotifyPriceChange, setPNotifyPriceChange] = useState(true);
   const [pSaving, setPSaving] = useState(false);
   const [stockIntakeTarget, setStockIntakeTarget] = useState<Product | null>(null);
   const [stockIntakeQty, setStockIntakeQty] = useState('');
   const [stockIntakeNote, setStockIntakeNote] = useState('');
   const [stockIntakeSaving, setStockIntakeSaving] = useState(false);
 
+  const [editingSchedule, setEditingSchedule] = useState<DistributionSchedule | null>(null);
   const [sTitle, setSTitle] = useState('');
   const [sDate, setSDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [sTime, setSTime] = useState('সকাল ৯:০০ - দুপুর ১২:০০');
   const [sWard, setSWard] = useState('');
   const [sCenter, setSCenter] = useState('');
   const [sSelectedProductIds, setSSelectedProductIds] = useState<string[]>([]);
+  const [sItemOverrides, setSItemOverrides] = useState<
+    Record<string, { quantity?: string; price?: string }>
+  >({});
+  const [sNotifyScheduleChange, setSNotifyScheduleChange] = useState(true);
+  const [cancelScheduleTarget, setCancelScheduleTarget] = useState<DistributionSchedule | null>(
+    null
+  );
+  const [cancelScheduleReason, setCancelScheduleReason] = useState('');
+  const [cancelScheduleSaving, setCancelScheduleSaving] = useState(false);
   const [sSaving, setSSaving] = useState(false);
   const [broadcastingScheduleId, setBroadcastingScheduleId] = useState<string | null>(null);
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
 
   const [customNotifTitle, setCustomNotifTitle] = useState('');
   const [customNotifMsg, setCustomNotifMsg] = useState('');
+  const [customNotifType, setCustomNotifType] =
+    useState<NotificationType>('distribution_announcement');
+  const [customNotifAudience, setCustomNotifAudience] = useState<'all' | 'ward' | 'selected'>(
+    'all'
+  );
+  const [customNotifWard, setCustomNotifWard] = useState('');
+  const [customNotifSelectedEmails, setCustomNotifSelectedEmails] = useState<string[]>([]);
+  const [customNotifUserSearch, setCustomNotifUserSearch] = useState('');
   const [sendSmsOnNotif, setSendSmsOnNotif] = useState(true);
   const [customNotifSaving, setCustomNotifSaving] = useState(false);
   const [deletingNotifId, setDeletingNotifId] = useState<string | null>(null);
@@ -400,6 +508,9 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   const [smsProviderName, setSmsProviderName] = useState(
     settings.smsProviderName || 'স্থানীয় SMS গেটওয়ে'
   );
+  const [adminOnlyFinalApproval, setAdminOnlyFinalApproval] = useState(
+    Boolean(settings.adminOnlyFinalApproval)
+  );
   const [pushPerm, setPushPerm] = useState(() => getPushPermission());
   const [settingsSaving, setSettingsSaving] = useState(false);
 
@@ -409,22 +520,30 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     setMonthlyFrequency(String(settings.monthlyFrequency));
     setSmsGatewayEnabled(Boolean(settings.smsGatewayEnabled));
     setSmsProviderName(settings.smsProviderName || 'স্থানীয় SMS গেটওয়ে');
+    setAdminOnlyFinalApproval(Boolean(settings.adminOnlyFinalApproval));
   }, [
     settings.brandName,
     settings.brandSubtitle,
     settings.monthlyFrequency,
     settings.smsGatewayEnabled,
     settings.smsProviderName,
+    settings.adminOnlyFinalApproval,
   ]);
 
   const [subEmail, setSubEmail] = useState('');
   const [subName, setSubName] = useState('');
+  const [subNid, setSubNid] = useState('');
+  const [subPhone, setSubPhone] = useState('');
   const [subWard, setSubWard] = useState('');
   const [subDealerName, setSubDealerName] = useState('');
   const [subQuota, setSubQuota] = useState('');
   const [subStockNote, setSubStockNote] = useState('');
+  const [subPermissions, setSubPermissions] = useState<SubAdminPermissions>({
+    ...DEFAULT_SUB_ADMIN_PERMISSIONS,
+  });
   const [editingSubAdmin, setEditingSubAdmin] = useState<SubAdminUser | null>(null);
   const [subSaving, setSubSaving] = useState(false);
+  const [subError, setSubError] = useState<string | null>(null);
 
   const [reportMonth, setReportMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [reportWard, setReportWard] = useState('');
@@ -435,7 +554,9 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   );
   const approvedCount = approvedUsers.length;
   const pendingCount = beneficiaries.filter((b) => b.status === 'pending').length;
-  const unlockedCount = schedules.filter((s) => !s.isLocked).length;
+  const suspendedCount = beneficiaries.filter((b) => b.isSuspended === true).length;
+  const correctionCount = beneficiaries.filter((b) => b.correctionRequested === true).length;
+  const unlockedCount = schedules.filter((s) => !s.isLocked && s.status !== 'cancelled').length;
 
   const activePreviewBeneficiary =
     approvedUsers.find((b) => b.nidNumber === selectedPreviewNid) ||
@@ -469,7 +590,10 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     setTimeout(() => setFeedbackBanner(null), 4500);
   };
 
-  const navigateTo = (tab: StaffTab, filter?: 'all' | 'pending' | 'approved' | 'rejected') => {
+  const navigateTo = (
+    tab: StaffTab,
+    filter?: 'all' | 'pending' | 'approved' | 'rejected' | 'suspended' | 'correction'
+  ) => {
     if (filter) setStatusFilter(filter);
     onTabChange(tab);
     setSidebarOpen(false);
@@ -511,7 +635,13 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 
   const effectiveFilter = activeTab === 'requests' ? 'pending' : statusFilter;
   const filteredBeneficiaries = beneficiaries.filter((b) => {
-    const matchesStatus = effectiveFilter === 'all' || b.status === effectiveFilter;
+    const matchesStatus =
+      effectiveFilter === 'all' ||
+      (effectiveFilter === 'suspended'
+        ? b.isSuspended === true
+        : effectiveFilter === 'correction'
+          ? b.correctionRequested === true
+          : b.status === effectiveFilter);
     const matchesWard =
       !selectedWardFilter || (b.ward || '').trim() === selectedWardFilter;
     const matchesCenter =
@@ -740,28 +870,106 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     }
   };
 
+  const isPermissionDenied = (err: unknown): boolean =>
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    String((err as { code?: unknown }).code || '') === 'permission-denied';
+
+  const logStaffAction = (
+    category: AuditActionCategory,
+    action: string,
+    details: string,
+    targetId?: string
+  ) => {
+    void recordAuditLog({
+      category,
+      action,
+      details,
+      actorEmail: staffEmail,
+      actorRole: role,
+      targetId,
+    }).then(() => onRefreshAuditLogs?.());
+  };
+
+  const sendNotificationSafe = async (params: {
+    type: NotificationType;
+    title: string;
+    message: string;
+    targetScope: 'all' | 'user';
+    targetEmail?: string;
+    targetNid?: string;
+    targetWard?: string;
+    scheduleId?: string;
+  }) => {
+    const base: Record<string, unknown> = {
+      type: params.type,
+      title: params.title.trim().slice(0, 160),
+      message: params.message.trim().slice(0, 1500),
+      targetScope: params.targetScope,
+      targetEmail: (params.targetEmail || '').trim().toLowerCase(),
+      createdBy: staffEmail,
+      createdAt: serverTimestamp(),
+    };
+    if (params.targetNid) base.targetNid = params.targetNid;
+    if (params.targetWard) base.targetWard = params.targetWard.trim().slice(0, 120);
+    if (params.scheduleId) base.scheduleId = params.scheduleId;
+
+    try {
+      await setDoc(doc(collection(db, 'notifications')), base);
+    } catch (err) {
+      if (isPermissionDenied(err)) {
+        const legacy: Record<string, unknown> = {
+          type: 'distribution_announcement',
+          title: params.title.trim().slice(0, 160),
+          message: params.message.trim().slice(0, 1500),
+          targetScope: params.targetScope,
+          targetEmail: (params.targetEmail || '').trim().toLowerCase(),
+          createdBy: staffEmail,
+          createdAt: serverTimestamp(),
+        };
+        if (params.targetNid) legacy.targetNid = params.targetNid;
+        if (params.scheduleId) legacy.scheduleId = params.scheduleId;
+        await setDoc(doc(collection(db, 'notifications')), legacy);
+      } else {
+        throw err;
+      }
+    }
+  };
+
   const handleApproveBeneficiary = async (b: Beneficiary) => {
     try {
-      await updateDoc(doc(db, 'beneficiaries', b.nidNumber), {
-        status: 'approved',
-        rejectionReason: '',
-        approvedBy: staffEmail,
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        await updateDoc(doc(db, 'beneficiaries', b.nidNumber), {
+          status: 'approved',
+          rejectionReason: '',
+          correctionRequested: false,
+          correctionNote: '',
+          approvedBy: staffEmail,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        if (!isPermissionDenied(err)) throw err;
+        await updateDoc(doc(db, 'beneficiaries', b.nidNumber), {
+          status: 'approved',
+          rejectionReason: '',
+          approvedBy: staffEmail,
+          updatedAt: serverTimestamp(),
+        });
+      }
 
       if (b.ownerEmail) {
-        await setDoc(doc(collection(db, 'notifications')), {
+        await sendNotificationSafe({
           type: 'account_approved',
           title: 'আপনার স্মার্ট কার্ড অনুমোদিত হয়েছে',
           message: `${b.name} (NID: ${b.nidNumber}), আপনার নিবন্ধন অনুমোদন করা হয়েছে। এখন আপনি অ্যাপ থেকে আপনার QR কোডসহ ডিজিটাল স্মার্ট কার্ড দেখতে ও প্রিন্ট করতে পারবেন।`,
           targetScope: 'user',
           targetEmail: b.ownerEmail,
           targetNid: b.nidNumber,
-          createdBy: staffEmail,
-          createdAt: serverTimestamp(),
         });
       }
 
+      logStaffAction('user_management', 'আবেদন অনুমোদন', `${b.name} (NID: ${b.nidNumber})`, b.nidNumber);
       showSuccess(`${b.name}-এর আবেদন অনুমোদিত হয়েছে।`);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `beneficiaries/${b.nidNumber}`);
@@ -782,18 +990,22 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
       });
 
       if (rejectTarget.ownerEmail) {
-        await setDoc(doc(collection(db, 'notifications')), {
+        await sendNotificationSafe({
           type: 'account_rejected',
           title: 'নিবন্ধন আবেদন বাতিল করা হয়েছে',
           message: `${rejectTarget.name}, আপনার আবেদনটি বাতিল হয়েছে। কারণ: ${reason}। আপনি তথ্য সংশোধন করে পুনরায় জমা দিতে পারবেন।`,
           targetScope: 'user',
           targetEmail: rejectTarget.ownerEmail,
           targetNid: rejectTarget.nidNumber,
-          createdBy: staffEmail,
-          createdAt: serverTimestamp(),
         });
       }
 
+      logStaffAction(
+        'user_management',
+        'আবেদন বাতিল',
+        `${rejectTarget.name} (NID: ${rejectTarget.nidNumber}) · কারণ: ${reason}`,
+        rejectTarget.nidNumber
+      );
       showSuccess(`${rejectTarget.name}-এর আবেদন বাতিল করা হয়েছে।`);
       setRejectTarget(null);
       setRejectReason('');
@@ -806,9 +1018,163 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     }
   };
 
+  const handleRequestCorrectionSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!correctionTarget) return;
+    const note = correctionNote.trim();
+    if (note.length < 3) return;
+    setCorrectionSaving(true);
+    try {
+      await updateDoc(doc(db, 'beneficiaries', correctionTarget.nidNumber), {
+        correctionRequested: true,
+        correctionNote: note.slice(0, 300),
+        updatedAt: serverTimestamp(),
+      });
+      if (correctionTarget.ownerEmail) {
+        await sendNotificationSafe({
+          type: 'correction_requested',
+          title: 'তথ্য সংশোধনের অনুরোধ',
+          message: `${correctionTarget.name} (NID: ${correctionTarget.nidNumber}), আপনার নিবন্ধন তথ্য সংশোধন করা প্রয়োজন। নির্দেশনা: ${note}`,
+          targetScope: 'user',
+          targetEmail: correctionTarget.ownerEmail,
+          targetNid: correctionTarget.nidNumber,
+        });
+      }
+      logStaffAction(
+        'user_management',
+        'তথ্য সংশোধন অনুরোধ',
+        `${correctionTarget.name} (NID: ${correctionTarget.nidNumber}) · ${note}`,
+        correctionTarget.nidNumber
+      );
+      showSuccess(`${correctionTarget.name}-এর কাছে তথ্য সংশোধনের অনুরোধ পাঠানো হয়েছে।`);
+      setCorrectionTarget(null);
+      setCorrectionNote('');
+    } catch (err) {
+      if (isPermissionDenied(err)) {
+        if (correctionTarget.ownerEmail) {
+          try {
+            await sendNotificationSafe({
+              type: 'correction_requested',
+              title: 'তথ্য সংশোধনের অনুরোধ',
+              message: `${correctionTarget.name} (NID: ${correctionTarget.nidNumber}), নির্দেশনা: ${note}`,
+              targetScope: 'user',
+              targetEmail: correctionTarget.ownerEmail,
+              targetNid: correctionTarget.nidNumber,
+            });
+          } catch {
+            // ignore
+          }
+        }
+        showSuccess(
+          'সংশোধন নোটিফিকেশন পাঠানো হয়েছে; স্ট্যাটাস ব্যাজ সংরক্ষণে Firebase Console-এ আপডেটেড firestore.rules পাবলিশ করুন।'
+        );
+        setCorrectionTarget(null);
+        setCorrectionNote('');
+      } else {
+        handleFirestoreError(
+          err,
+          OperationType.UPDATE,
+          `beneficiaries/${correctionTarget.nidNumber}`
+        );
+      }
+    } finally {
+      setCorrectionSaving(false);
+    }
+  };
+
+  const handleConfirmSuspendBeneficiary = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!suspendTarget) return;
+    const reason = suspendReason.trim() || 'প্রশাসনিক যাচাইয়ের জন্য সাময়িকভাবে স্থগিত করা হয়েছে।';
+    setSuspendSaving(true);
+    try {
+      await updateDoc(doc(db, 'beneficiaries', suspendTarget.nidNumber), {
+        isSuspended: true,
+        suspensionReason: reason.slice(0, 300),
+        updatedAt: serverTimestamp(),
+      });
+      if (suspendTarget.ownerEmail) {
+        await sendNotificationSafe({
+          type: 'account_status',
+          title: 'আপনার কার্ড সাময়িকভাবে স্থগিত করা হয়েছে',
+          message: `${suspendTarget.name} (NID: ${suspendTarget.nidNumber}), আপনার অ্যাকাউন্টটি স্থগিত করা হয়েছে। কারণ: ${reason}`,
+          targetScope: 'user',
+          targetEmail: suspendTarget.ownerEmail,
+          targetNid: suspendTarget.nidNumber,
+        });
+      }
+      logStaffAction(
+        'user_management',
+        'গ্রাহক অ্যাকাউন্ট স্থগিত',
+        `${suspendTarget.name} (NID: ${suspendTarget.nidNumber}) · কারণ: ${reason}`,
+        suspendTarget.nidNumber
+      );
+      showSuccess(`${suspendTarget.name}-এর অ্যাকাউন্ট স্থগিত করা হয়েছে।`);
+      setSuspendTarget(null);
+      setSuspendReason('');
+    } catch (err) {
+      if (isPermissionDenied(err)) {
+        showSuccess(
+          'অ্যাকাউন্ট স্থগিত করতে Firebase Console > Firestore > Rules-এ আপডেটেড firestore.rules পাবলিশ করুন।'
+        );
+      } else {
+        handleFirestoreError(err, OperationType.UPDATE, `beneficiaries/${suspendTarget.nidNumber}`);
+      }
+    } finally {
+      setSuspendSaving(false);
+    }
+  };
+
+  const handleReactivateBeneficiary = async (b: Beneficiary) => {
+    try {
+      await updateDoc(doc(db, 'beneficiaries', b.nidNumber), {
+        isSuspended: false,
+        suspensionReason: '',
+        updatedAt: serverTimestamp(),
+      });
+      if (b.ownerEmail) {
+        await sendNotificationSafe({
+          type: 'account_status',
+          title: 'আপনার কার্ড পুনরায় সক্রিয় করা হয়েছে',
+          message: `${b.name} (NID: ${b.nidNumber}), আপনার স্মার্ট কার্ড পুনরায় সক্রিয় করা হয়েছে।`,
+          targetScope: 'user',
+          targetEmail: b.ownerEmail,
+          targetNid: b.nidNumber,
+        });
+      }
+      logStaffAction(
+        'user_management',
+        'গ্রাহক অ্যাকাউন্ট সক্রিয়',
+        `${b.name} (NID: ${b.nidNumber})`,
+        b.nidNumber
+      );
+      showSuccess(`${b.name}-এর অ্যাকাউন্ট পুনরায় সক্রিয় করা হয়েছে।`);
+    } catch (err) {
+      if (isPermissionDenied(err)) {
+        showSuccess(
+          'স্ট্যাটাস আপডেটে Firebase Console > Firestore > Rules-এ আপডেটেড firestore.rules পাবলিশ করুন।'
+        );
+      } else {
+        handleFirestoreError(err, OperationType.UPDATE, `beneficiaries/${b.nidNumber}`);
+      }
+    }
+  };
+
   // -------------------------------------------------------
   // Product Handlers (Admin Only)
   // -------------------------------------------------------
+  const handleProductImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const dataUrl = await compressPortraitImage(file);
+      setPImageUrl(dataUrl);
+    } catch (err) {
+      showSuccess(err instanceof Error ? err.message : 'পণ্যের ছবি প্রসেস করা যায়নি।');
+    }
+  };
+
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isAdmin) return;
@@ -838,8 +1204,15 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
       ) {
         payload.unitPerBeneficiary = unitPerBenInput;
       }
+      if (pImageUrl) {
+        payload.imageUrl = pImageUrl;
+      } else if (editingProduct && editingProduct.imageUrl) {
+        payload.imageUrl = '';
+      }
 
+      let imageSkippedForLegacyRules = false;
       if (editingProduct) {
+        const oldFairPrice = editingProduct.fairPrice;
         if (stockInput !== undefined && !Number.isNaN(stockInput) && stockInput >= 0) {
           payload.stockQuantity = stockInput;
           const prevAllocated =
@@ -851,8 +1224,39 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             payload.distributedQuantity = 0;
           }
         }
-        await updateDoc(doc(db, 'products', editingProduct.id), payload);
-        showSuccess('পণ্যের তথ্য, মূল্য ও স্টক আপডেট করা হয়েছে।');
+        try {
+          await updateDoc(doc(db, 'products', editingProduct.id), payload);
+        } catch (err) {
+          if (isPermissionDenied(err) && 'imageUrl' in payload) {
+            const withoutImg = { ...payload };
+            delete withoutImg.imageUrl;
+            await updateDoc(doc(db, 'products', editingProduct.id), withoutImg);
+            imageSkippedForLegacyRules = true;
+          } else {
+            throw err;
+          }
+        }
+        if (oldFairPrice !== fair && pNotifyPriceChange) {
+          await sendNotificationSafe({
+            type: 'price_update',
+            title: `পণ্যের মূল্য আপডেট: ${pName.trim()}`,
+            message: `${pName.trim()} (${pUnit.trim()})-এর ন্যায্য মূল্য ${formatCurrency(oldFairPrice)} থেকে পরিবর্তন করে ${formatCurrency(fair)} নির্ধারণ করা হয়েছে।`,
+            targetScope: 'all',
+          });
+        }
+        logStaffAction(
+          'product',
+          'পণ্য ও মূল্য আপডেট',
+          `${pName.trim()} (${pUnit.trim()}): ${formatCurrency(oldFairPrice)} → ${formatCurrency(fair)}`,
+          editingProduct.id
+        );
+        showSuccess(
+          imageSkippedForLegacyRules
+            ? 'পণ্যের তথ্য ও মূল্য আপডেট হয়েছে (ছবি সংরক্ষণে আপডেটেড firestore.rules পাবলিশ করুন)।'
+            : oldFairPrice !== fair && pNotifyPriceChange
+              ? 'পণ্যের তথ্য, মূল্য আপডেট হয়েছে এবং সকল গ্রাহককে মূল্য পরিবর্তনের নোটিফিকেশন পাঠানো হয়েছে।'
+              : 'পণ্যের তথ্য, মূল্য ও স্টক আপডেট করা হয়েছে।'
+        );
       } else {
         if (stockInput !== undefined && !Number.isNaN(stockInput) && stockInput >= 0) {
           payload.stockQuantity = stockInput;
@@ -860,7 +1264,18 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           payload.distributedQuantity = 0;
         }
         const prodRef = doc(collection(db, 'products'));
-        await setDoc(prodRef, payload);
+        try {
+          await setDoc(prodRef, payload);
+        } catch (err) {
+          if (isPermissionDenied(err) && 'imageUrl' in payload) {
+            const withoutImg = { ...payload };
+            delete withoutImg.imageUrl;
+            await setDoc(prodRef, withoutImg);
+            imageSkippedForLegacyRules = true;
+          } else {
+            throw err;
+          }
+        }
         if (stockInput !== undefined && !Number.isNaN(stockInput) && stockInput > 0) {
           await setDoc(doc(collection(db, 'stockLogs')), {
             type: 'stock_in',
@@ -872,7 +1287,17 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             createdAt: serverTimestamp(),
           });
         }
-        showSuccess('নতুন পণ্য ও স্টক তালিকাভুক্ত করা হয়েছে।');
+        logStaffAction(
+          'product',
+          'নতুন পণ্য যুক্ত',
+          `${pName.trim()} (${pUnit.trim()}): ${formatCurrency(fair)}`,
+          prodRef.id
+        );
+        showSuccess(
+          imageSkippedForLegacyRules
+            ? 'নতুন পণ্য তালিকাভুক্ত হয়েছে (ছবি সংরক্ষণে আপডেটেড firestore.rules পাবলিশ করুন)।'
+            : 'নতুন পণ্য ও স্টক তালিকাভুক্ত করা হয়েছে।'
+        );
       }
 
       setEditingProduct(null);
@@ -882,6 +1307,8 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
       setPMarketPrice('');
       setPStockQty('');
       setPUnitPerBen('1');
+      setPImageUrl('');
+      setPNotifyPriceChange(true);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'products');
     } finally {
@@ -995,14 +1422,60 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 
   const selectedScheduleItems: ScheduleItem[] = products
     .filter((p) => sSelectedProductIds.includes(p.id))
-    .map((p) => ({
-      productId: p.id,
-      name: p.name,
-      unit: p.unit,
-      price: p.fairPrice,
-    }));
+    .map((p) => {
+      const ov = sItemOverrides[p.id];
+      const parsedPrice =
+        ov?.price !== undefined && ov.price.trim() !== '' && !Number.isNaN(Number(ov.price))
+          ? Math.max(0, Number(ov.price))
+          : p.fairPrice;
+      const parsedQty =
+        ov?.quantity !== undefined &&
+        ov.quantity.trim() !== '' &&
+        !Number.isNaN(Number(ov.quantity)) &&
+        Number(ov.quantity) > 0
+          ? Number(ov.quantity)
+          : undefined;
+      return {
+        productId: p.id,
+        name: p.name,
+        unit: p.unit,
+        price: parsedPrice,
+        ...(parsedQty !== undefined && parsedQty !== 1 ? { quantity: parsedQty } : {}),
+      };
+    });
 
   const computedTotal = selectedScheduleItems.reduce((sum, i) => sum + i.price, 0);
+
+  const resetScheduleForm = () => {
+    setEditingSchedule(null);
+    setSTitle('');
+    setSDate(new Date().toISOString().slice(0, 10));
+    setSTime('সকাল ৯:০০ - দুপুর ১২:০০');
+    setSWard('');
+    setSCenter('');
+    setSSelectedProductIds([]);
+    setSItemOverrides({});
+    setSNotifyScheduleChange(true);
+  };
+
+  const startEditSchedule = (sch: DistributionSchedule) => {
+    setEditingSchedule(sch);
+    setSTitle(sch.title);
+    setSDate(sch.distributionDate);
+    setSTime(sch.timeRange);
+    setSWard(sch.ward || '');
+    setSCenter(sch.center || (!sch.ward ? sch.location : ''));
+    setSSelectedProductIds(sch.items.map((i) => i.productId));
+    const overrides: Record<string, { quantity?: string; price?: string }> = {};
+    sch.items.forEach((i) => {
+      overrides[i.productId] = {
+        quantity: typeof i.quantity === 'number' ? String(i.quantity) : '1',
+        price: String(i.price),
+      };
+    });
+    setSItemOverrides(overrides);
+    setSNotifyScheduleChange(true);
+  };
 
   const handleCreateSchedule = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1014,41 +1487,92 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     setSSaving(true);
     try {
       const dayName = getBengaliDayName(sDate) || 'নির্ধারিত দিন';
-      await setDoc(doc(collection(db, 'schedules')), {
-        title: sTitle.trim(),
-        distributionDate: sDate,
-        dayName,
-        timeRange: sTime.trim() || 'সকাল ৯:০০ - দুপুর ১২:০০',
-        location: combinedLocation,
-        ...(cleanWard ? { ward: cleanWard } : {}),
-        ...(cleanCenter ? { center: cleanCenter } : {}),
-        items: selectedScheduleItems,
-        totalPrice: computedTotal,
-        isLocked: true,
-        notificationSent: false,
-        createdBy: staffEmail,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      if (editingSchedule) {
+        const updatePayload: Record<string, unknown> = {
+          title: sTitle.trim(),
+          distributionDate: sDate,
+          dayName,
+          timeRange: sTime.trim() || 'সকাল ৯:০০ - দুপুর ১২:০০',
+          location: combinedLocation,
+          ward: cleanWard,
+          center: cleanCenter,
+          items: selectedScheduleItems,
+          totalPrice: computedTotal,
+          updatedAt: serverTimestamp(),
+        };
+        await updateDoc(doc(db, 'schedules', editingSchedule.id), updatePayload);
+        if (sNotifyScheduleChange) {
+          await sendNotificationSafe({
+            type: 'schedule_change',
+            title: `সময়সূচি আপডেট: ${sTitle.trim()}`,
+            message: `নতুন তারিখ: ${sDate} (${dayName}), সময়: ${sTime.trim() || 'সকাল ৯:০০ - দুপুর ১২:০০'}, স্থান: ${combinedLocation}। মোট প্যাকেজ মূল্য: ${formatCurrency(computedTotal)}।`,
+            targetScope: 'all',
+            scheduleId: editingSchedule.id,
+          });
+        }
+        logStaffAction(
+          'schedule',
+          'সময়সূচি আপডেট',
+          `${sTitle.trim()} (${sDate} · ${combinedLocation})`,
+          editingSchedule.id
+        );
+        resetScheduleForm();
+        showSuccess(
+          sNotifyScheduleChange
+            ? 'বিতরণ সময়সূচি আপডেট হয়েছে এবং গ্রাহকদের পরিবর্তনের নোটিফিকেশন পাঠানো হয়েছে।'
+            : 'বিতরণ সময়সূচি সফলভাবে আপডেট হয়েছে।'
+        );
+      } else {
+        const schRef = doc(collection(db, 'schedules'));
+        await setDoc(schRef, {
+          title: sTitle.trim(),
+          distributionDate: sDate,
+          dayName,
+          timeRange: sTime.trim() || 'সকাল ৯:০০ - দুপুর ১২:০০',
+          location: combinedLocation,
+          ...(cleanWard ? { ward: cleanWard } : {}),
+          ...(cleanCenter ? { center: cleanCenter } : {}),
+          items: selectedScheduleItems,
+          totalPrice: computedTotal,
+          isLocked: true,
+          notificationSent: false,
+          createdBy: staffEmail,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
 
-      setSTitle('');
-      setSWard('');
-      setSCenter('');
-      setSSelectedProductIds([]);
-      showSuccess('নতুন বিতরণ দিবস তৈরি হয়েছে (সুরক্ষার জন্য প্রাথমিকভাবে লক অবস্থায় আছে)।');
+        logStaffAction(
+          'schedule',
+          'নতুন বিতরণ সময়সূচি তৈরি',
+          `${sTitle.trim()} (${sDate} · ${combinedLocation})`,
+          schRef.id
+        );
+        resetScheduleForm();
+        showSuccess('নতুন বিতরণ দিবস তৈরি হয়েছে (সুরক্ষার জন্য প্রাথমিকভাবে লক অবস্থায় আছে)।');
+      }
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, 'schedules');
+      handleFirestoreError(err, OperationType.WRITE, 'schedules');
     } finally {
       setSSaving(false);
     }
   };
 
   const handleToggleScheduleLock = async (schedule: DistributionSchedule) => {
+    if (schedule.status === 'cancelled') {
+      showSuccess('বাতিলকৃত সময়সূচি আনলক করা যাবে না।');
+      return;
+    }
     try {
       await updateDoc(doc(db, 'schedules', schedule.id), {
         isLocked: !schedule.isLocked,
         updatedAt: serverTimestamp(),
       });
+      logStaffAction(
+        'schedule',
+        !schedule.isLocked ? 'সময়সূচি লক' : 'সময়সূচি আনলক',
+        `${schedule.title} (${schedule.distributionDate})`,
+        schedule.id
+      );
       showSuccess(
         !schedule.isLocked
           ? `"${schedule.title}" দিবসটি লক করা হয়েছে।`
@@ -1056,6 +1580,88 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
       );
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `schedules/${schedule.id}`);
+    }
+  };
+
+  const handleMarkScheduleCompleted = async (schedule: DistributionSchedule) => {
+    if (!isAdmin) return;
+    try {
+      await updateDoc(doc(db, 'schedules', schedule.id), {
+        status: 'completed',
+        isLocked: true,
+        updatedAt: serverTimestamp(),
+      });
+      logStaffAction(
+        'schedule',
+        'বিতরণ সম্পন্ন চিহ্নিত',
+        `${schedule.title} (${schedule.distributionDate})`,
+        schedule.id
+      );
+      showSuccess(`"${schedule.title}" বিতরণ সম্পন্ন হিসেবে চিহ্নিত ও লক করা হয়েছে।`);
+    } catch (err) {
+      if (isPermissionDenied(err)) {
+        await updateDoc(doc(db, 'schedules', schedule.id), {
+          isLocked: true,
+          updatedAt: serverTimestamp(),
+        });
+        showSuccess(
+          'সময়সূচিটি লক করা হয়েছে (সম্পন্ন ব্যাজ সংরক্ষণে আপডেটেড firestore.rules পাবলিশ করুন)।'
+        );
+      } else {
+        handleFirestoreError(err, OperationType.UPDATE, `schedules/${schedule.id}`);
+      }
+    }
+  };
+
+  const handleCancelScheduleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !cancelScheduleTarget) return;
+    const reason = cancelScheduleReason.trim() || 'অনিবার্য কারণবশত এই দফার বিতরণ বাতিল করা হয়েছে।';
+    setCancelScheduleSaving(true);
+    try {
+      let legacyFallback = false;
+      try {
+        await updateDoc(doc(db, 'schedules', cancelScheduleTarget.id), {
+          status: 'cancelled',
+          cancellationReason: reason.slice(0, 300),
+          isLocked: true,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        if (isPermissionDenied(err)) {
+          await updateDoc(doc(db, 'schedules', cancelScheduleTarget.id), {
+            isLocked: true,
+            updatedAt: serverTimestamp(),
+          });
+          legacyFallback = true;
+        } else {
+          throw err;
+        }
+      }
+      await sendNotificationSafe({
+        type: 'distribution_cancelled',
+        title: `বিতরণ বাতিল বিজ্ঞপ্তি: ${cancelScheduleTarget.title}`,
+        message: `${cancelScheduleTarget.distributionDate} তারিখের "${cancelScheduleTarget.title}" (স্থান: ${cancelScheduleTarget.location}) বিতরণ কর্মসূচি বাতিল করা হয়েছে।\nকারণ: ${reason}`,
+        targetScope: 'all',
+        scheduleId: cancelScheduleTarget.id,
+      });
+      logStaffAction(
+        'schedule',
+        'বিতরণ বাতিল',
+        `${cancelScheduleTarget.title} · কারণ: ${reason}`,
+        cancelScheduleTarget.id
+      );
+      showSuccess(
+        legacyFallback
+          ? 'সময়সূচি লক ও বাতিল বিজ্ঞপ্তি পাঠানো হয়েছে (বাতিল ব্যাজে আপডেটেড firestore.rules পাবলিশ করুন)।'
+          : `"${cancelScheduleTarget.title}" বাতিল করা হয়েছে এবং সকল গ্রাহককে জানানো হয়েছে।`
+      );
+      setCancelScheduleTarget(null);
+      setCancelScheduleReason('');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `schedules/${cancelScheduleTarget.id}`);
+    } finally {
+      setCancelScheduleSaving(false);
     }
   };
 
@@ -1125,20 +1731,77 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     try {
       const titleText = customNotifTitle.trim();
       const msgText = customNotifMsg.trim();
-      await setDoc(doc(collection(db, 'notifications')), {
-        type: 'distribution_announcement',
-        title: titleText,
-        message: msgText,
-        targetScope: 'all',
-        targetEmail: '',
-        createdBy: staffEmail,
-        createdAt: serverTimestamp(),
-      });
+      let sentLabel = 'সকল গ্রাহকের কাছে';
+      let smsRecipients = approvedUsers;
+
+      if (customNotifAudience === 'all') {
+        await sendNotificationSafe({
+          type: customNotifType,
+          title: titleText,
+          message: msgText,
+          targetScope: 'all',
+        });
+      } else if (customNotifAudience === 'ward') {
+        const cleanWard = customNotifWard.trim();
+        if (!cleanWard) {
+          showSuccess('অনুগ্রহ করে একটি ওয়ার্ড / এলাকা নির্বাচন করুন।');
+          setCustomNotifSaving(false);
+          return;
+        }
+        const wardUsers = beneficiaries.filter((b) => (b.ward || '').trim() === cleanWard);
+        smsRecipients = wardUsers.filter((b) => b.status === 'approved');
+        const withEmail = wardUsers.filter((b) => b.ownerEmail);
+        if (withEmail.length > 0) {
+          for (const u of withEmail) {
+            await sendNotificationSafe({
+              type: customNotifType,
+              title: `[${cleanWard}] ${titleText}`,
+              message: msgText,
+              targetScope: 'user',
+              targetEmail: u.ownerEmail,
+              targetNid: u.nidNumber,
+              targetWard: cleanWard,
+            });
+          }
+          sentLabel = `${cleanWard}-এর ${withEmail.length} জন গ্রাহকের কাছে`;
+        } else {
+          await sendNotificationSafe({
+            type: customNotifType,
+            title: `[${cleanWard}] ${titleText}`,
+            message: msgText,
+            targetScope: 'all',
+            targetWard: cleanWard,
+          });
+          sentLabel = `${cleanWard} এলাকাভিত্তিক ঘোষণা হিসেবে`;
+        }
+      } else {
+        if (customNotifSelectedEmails.length === 0) {
+          showSuccess('কমপক্ষে ১ জন গ্রাহক নির্বাচন করুন।');
+          setCustomNotifSaving(false);
+          return;
+        }
+        const chosen = beneficiaries.filter(
+          (b) => b.ownerEmail && customNotifSelectedEmails.includes(b.ownerEmail)
+        );
+        smsRecipients = chosen;
+        for (const u of chosen) {
+          await sendNotificationSafe({
+            type: customNotifType,
+            title: titleText,
+            message: msgText,
+            targetScope: 'user',
+            targetEmail: u.ownerEmail,
+            targetNid: u.nidNumber,
+            targetWard: u.ward,
+          });
+        }
+        sentLabel = `নির্বাচিত ${chosen.length} জন গ্রাহকের কাছে`;
+      }
 
       let smsNote = '';
-      if (settings.smsGatewayEnabled && sendSmsOnNotif && approvedUsers.length > 0) {
+      if (settings.smsGatewayEnabled && sendSmsOnNotif && smsRecipients.length > 0) {
         const smsRes = await sendSmsAndLog({
-          recipients: approvedUsers.map((u) => ({ phone: u.phone, name: u.name })),
+          recipients: smsRecipients.map((u) => ({ phone: u.phone, name: u.name })),
           message: `${titleText}: ${msgText}`,
           purpose: 'manual',
           staffEmail,
@@ -1149,9 +1812,11 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         }
       }
 
+      logStaffAction('notification', 'নোটিফিকেশন প্রেরণ', `${sentLabel} · ${titleText}`);
       setCustomNotifTitle('');
       setCustomNotifMsg('');
-      showSuccess(`সকল গ্রাহকের কাছে ঘোষণা পাঠানো হয়েছে${smsNote}।`);
+      setCustomNotifSelectedEmails([]);
+      showSuccess(`${sentLabel} নোটিফিকেশন পাঠানো হয়েছে${smsNote}।`);
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'notifications');
     } finally {
@@ -1163,6 +1828,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     if (!isAdmin) return;
     try {
       await deleteDoc(doc(db, 'schedules', scheduleId));
+      logStaffAction('schedule', 'সময়সূচি অপসারণ', `Schedule ID: ${scheduleId}`, scheduleId);
       showSuccess('বিতরণ সময়সূচি মুছে ফেলা হয়েছে।');
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `schedules/${scheduleId}`);
@@ -1217,7 +1883,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 
     setSettingsSaving(true);
     try {
-      await setDoc(doc(db, 'settings', 'program'), {
+      const baseSettings = {
         brandName: brandName.trim() || settings.brandName,
         brandSubtitle: brandSubtitle.trim(),
         monthlyFrequency: freq,
@@ -1225,8 +1891,31 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         smsProviderName: smsProviderName.trim().slice(0, 80) || 'স্থানীয় SMS গেটওয়ে',
         updatedBy: staffEmail,
         updatedAt: serverTimestamp(),
-      });
-      showSuccess('ব্র্যান্ড, SMS গেটওয়ে ও মাসিক বিতরণ সেটিংস আপডেট হয়েছে।');
+      };
+      let approvalFallback = false;
+      try {
+        await setDoc(doc(db, 'settings', 'program'), {
+          ...baseSettings,
+          adminOnlyFinalApproval,
+        });
+      } catch (err) {
+        if (isPermissionDenied(err)) {
+          await setDoc(doc(db, 'settings', 'program'), baseSettings);
+          approvalFallback = true;
+        } else {
+          throw err;
+        }
+      }
+      logStaffAction(
+        'settings',
+        'সিস্টেম সেটিংস আপডেট',
+        `মাসিক বিতরণ: ${freq} · অ্যাডমিন-অনলি চূড়ান্ত অনুমোদন: ${adminOnlyFinalApproval ? 'চালু' : 'বন্ধ'}`
+      );
+      showSuccess(
+        approvalFallback
+          ? 'মূল সেটিংস আপডেট হয়েছে (চূড়ান্ত অনুমোদন নীতি সংরক্ষণে আপডেটেড firestore.rules পাবলিশ করুন)।'
+          : 'ব্র্যান্ড, SMS গেটওয়ে, অনুমোদন নীতি ও মাসিক বিতরণ সেটিংস আপডেট হয়েছে।'
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'settings/program');
     } finally {
@@ -1234,32 +1923,103 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     }
   };
 
+  const resetSubAdminForm = () => {
+    setEditingSubAdmin(null);
+    setSubEmail('');
+    setSubName('');
+    setSubNid('');
+    setSubPhone('');
+    setSubWard('');
+    setSubDealerName('');
+    setSubQuota('');
+    setSubStockNote('');
+    setSubPermissions({ ...DEFAULT_SUB_ADMIN_PERMISSIONS });
+    setSubError(null);
+  };
+
   const handleSaveSubAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAdmin || !subEmail.trim() || !subName.trim() || !subWard.trim()) return;
+    if (!isAdmin) return;
+    setSubError(null);
+
     const cleanEmail = normalizeEmail(subEmail);
+    const cleanName = subName.trim().slice(0, VALIDATION_RULES.NAME_MAX);
+    const cleanNid = normalizeDigits(subNid).replace(/[^\d]/g, '').trim();
+    const cleanPhone = normalizeBdPhone(subPhone.trim());
+    const cleanWard = subWard.trim().slice(0, 120);
+
+    if (!editingSubAdmin && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setSubError('সাব-অ্যাডমিনের সঠিক Google (Gmail) ইমেইল দিন।');
+      return;
+    }
+    if (cleanName.length < 2) {
+      setSubError('সাব-অ্যাডমিনের রিয়েল NID নাম দিন (কমপক্ষে ২ অক্ষর)।');
+      return;
+    }
+    if (!VALIDATION_RULES.NID_REGEX.test(cleanNid)) {
+      setSubError('সঠিক ১০ থেকে ১৭ ডিজিটের NID নম্বর দিন।');
+      return;
+    }
+    if (!VALIDATION_RULES.PHONE_REGEX.test(cleanPhone)) {
+      setSubError('পাসওয়ার্ড হিসেবে সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (যেমন: 01712345678)।');
+      return;
+    }
+    if (!cleanWard) {
+      setSubError('দায়িত্বপ্রাপ্ত ওয়ার্ড / কেন্দ্রের নাম দিন।');
+      return;
+    }
+
     const parsedQuota =
       subQuota.trim() !== '' ? Math.min(100000, Math.max(0, Math.trunc(Number(subQuota)))) : undefined;
 
     setSubSaving(true);
     try {
+      let permsSkippedForLegacy = false;
       if (editingSubAdmin) {
         const updatePayload: Record<string, unknown> = {
-          name: subName.trim().slice(0, 100),
-          assignedWard: subWard.trim().slice(0, 120),
+          name: cleanName,
+          nidNumber: cleanNid,
+          phone: cleanPhone,
+          assignedWard: cleanWard,
           dealerName: subDealerName.trim().slice(0, 120),
           stockQuotaNote: subStockNote.trim().slice(0, 200),
+          permissions: subPermissions,
         };
         if (parsedQuota !== undefined && !Number.isNaN(parsedQuota)) {
           updatePayload.beneficiaryQuota = parsedQuota;
         }
-        await updateDoc(doc(db, 'subAdmins', editingSubAdmin.email), updatePayload);
-        showSuccess(`${editingSubAdmin.email}-এর ওয়ার্ড কোটা ও তথ্য আপডেট হয়েছে।`);
+        try {
+          await updateDoc(doc(db, 'subAdmins', editingSubAdmin.email), updatePayload);
+        } catch (err) {
+          if (isPermissionDenied(err)) {
+            const legacy = { ...updatePayload };
+            delete legacy.permissions;
+            await updateDoc(doc(db, 'subAdmins', editingSubAdmin.email), legacy);
+            permsSkippedForLegacy = true;
+          } else {
+            throw err;
+          }
+        }
+        logStaffAction(
+          'sub_admin',
+          'সাব-অ্যাডমিন আপডেট',
+          `${editingSubAdmin.email} (${cleanWard})`,
+          editingSubAdmin.email
+        );
+        showSuccess(
+          permsSkippedForLegacy
+            ? `${editingSubAdmin.email}-এর তথ্য আপডেট হয়েছে (পারমিশন সেভে আপডেটেড firestore.rules পাবলিশ করুন)।`
+            : `${editingSubAdmin.email}-এর লগইন তথ্য, ওয়ার্ড কোটা ও পারমিশন আপডেট হয়েছে।`
+        );
       } else {
         const createPayload: Record<string, unknown> = {
           email: cleanEmail,
-          name: subName.trim().slice(0, 100),
-          assignedWard: subWard.trim().slice(0, 120),
+          name: cleanName,
+          nidNumber: cleanNid,
+          phone: cleanPhone,
+          assignedWard: cleanWard,
+          isSuspended: false,
+          permissions: subPermissions,
           addedBy: staffEmail,
           createdAt: serverTimestamp(),
         };
@@ -1272,20 +2032,72 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         if (subStockNote.trim()) {
           createPayload.stockQuotaNote = subStockNote.trim().slice(0, 200);
         }
-        await setDoc(doc(db, 'subAdmins', cleanEmail), createPayload);
-        showSuccess(`${cleanEmail}-কে সাব-অ্যাডমিন ও ডিলার কোটাসহ যুক্ত করা হয়েছে।`);
+        try {
+          await setDoc(doc(db, 'subAdmins', cleanEmail), createPayload);
+        } catch (err) {
+          if (isPermissionDenied(err)) {
+            const legacy = { ...createPayload };
+            delete legacy.permissions;
+            delete legacy.isSuspended;
+            await setDoc(doc(db, 'subAdmins', cleanEmail), legacy);
+            permsSkippedForLegacy = true;
+          } else {
+            throw err;
+          }
+        }
+        logStaffAction(
+          'sub_admin',
+          'নতুন সাব-অ্যাডমিন তৈরি',
+          `${cleanName} (${cleanEmail} · ${cleanWard})`,
+          cleanEmail
+        );
+        showSuccess(
+          permsSkippedForLegacy
+            ? `${cleanEmail} যুক্ত হয়েছে (পারমিশন সেভে আপডেটেড firestore.rules পাবলিশ করুন)।`
+            : `${cleanEmail}-কে সাব-অ্যাডমিন হিসেবে (NID, মোবাইল ও পারমিশনসহ) যুক্ত করা হয়েছে।`
+        );
       }
-      setEditingSubAdmin(null);
-      setSubEmail('');
-      setSubName('');
-      setSubWard('');
-      setSubDealerName('');
-      setSubQuota('');
-      setSubStockNote('');
+      resetSubAdminForm();
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `subAdmins/${cleanEmail}`);
+      if (isPermissionDenied(err)) {
+        setSubError(
+          'Firestore Security Rules-এ permission-denied এসেছে। অনুগ্রহ করে Firebase Console > Firestore > Rules-এ আপডেটেড firestore.rules পাবলিশ করে পুনরায় চেষ্টা করুন।'
+        );
+      } else {
+        setSubError(err instanceof Error ? err.message : 'সাব-অ্যাডমিন সংরক্ষণ করা যায়নি।');
+      }
+      console.error('Sub-admin save error:', err);
     } finally {
       setSubSaving(false);
+    }
+  };
+
+  const handleToggleSuspendSubAdmin = async (sa: SubAdminUser) => {
+    if (!isAdmin) return;
+    const nextSuspended = !sa.isSuspended;
+    try {
+      await updateDoc(doc(db, 'subAdmins', sa.email), {
+        isSuspended: nextSuspended,
+      });
+      logStaffAction(
+        'sub_admin',
+        nextSuspended ? 'সাব-অ্যাডমিন স্থগিত' : 'সাব-অ্যাডমিন সক্রিয়',
+        `${sa.name} (${sa.email})`,
+        sa.email
+      );
+      showSuccess(
+        nextSuspended
+          ? `${sa.name}-এর সাব-অ্যাডমিন অ্যাকাউন্ট স্থগিত করা হয়েছে।`
+          : `${sa.name}-এর সাব-অ্যাডমিন অ্যাকাউন্ট পুনরায় সক্রিয় করা হয়েছে।`
+      );
+    } catch (err) {
+      if (isPermissionDenied(err)) {
+        setSubError(
+          'সাব-অ্যাডমিন স্থগিত/সক্রিয় করতে Firebase Console > Firestore > Rules-এ আপডেটেড firestore.rules পাবলিশ করুন।'
+        );
+      } else {
+        handleFirestoreError(err, OperationType.UPDATE, `subAdmins/${sa.email}`);
+      }
     }
   };
 
@@ -1294,14 +2106,9 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     try {
       await deleteDoc(doc(db, 'subAdmins', email));
       if (editingSubAdmin?.email === email) {
-        setEditingSubAdmin(null);
-        setSubEmail('');
-        setSubName('');
-        setSubWard('');
-        setSubDealerName('');
-        setSubQuota('');
-        setSubStockNote('');
+        resetSubAdminForm();
       }
+      logStaffAction('sub_admin', 'সাব-অ্যাডমিন অপসারণ', email, email);
       showSuccess('সাব-অ্যাডমিন অপসারণ করা হয়েছে।');
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `subAdmins/${email}`);
@@ -1656,17 +2463,53 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 
         {/* Bottom Admin Profile + Compact Side-by-Side Preview Switches + Logout */}
         <div className="border-t border-sky-400/20 p-2 space-y-1 shrink-0">
-          <div className="glass-card-3d flex items-center gap-2 rounded-xl px-2 py-1">
-            <div className="orb-3d-blue flex h-7 w-7 items-center justify-center rounded-full text-[10px] font-bold text-white shrink-0">
-              {isAdmin ? 'AD' : 'SA'}
+          {isAdmin ? (
+            <button
+              type="button"
+              onClick={() => {
+                setSidebarOpen(false);
+                setShowAdminProfileModal(true);
+              }}
+              title={t('প্রোফাইল এডিট করুন', 'Edit Profile')}
+              aria-label={t('প্রোফাইল এডিট করুন', 'Edit Profile')}
+              className="glass-card-3d flex w-full items-center justify-between gap-2 rounded-xl px-2 py-1.5 text-left hover:border-cyan-300/70 transition-colors cursor-pointer group"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                {adminProfile?.photoUrl ? (
+                  <img
+                    src={adminProfile.photoUrl}
+                    alt={adminDisplayName}
+                    className="h-7 w-7 rounded-full object-cover border border-cyan-400/60 shrink-0"
+                  />
+                ) : (
+                  <div className="orb-3d-blue flex h-7 w-7 items-center justify-center rounded-full text-[10px] font-bold text-white shrink-0">
+                    {adminInitials}
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <p className="text-[10.5px] font-bold text-white truncate leading-tight">
+                    {adminDisplayName}
+                  </p>
+                  <p className="text-[9px] text-sky-200/80 truncate">{staffEmail}</p>
+                </div>
+              </div>
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-cyan-400/35 bg-cyan-500/15 text-cyan-200 group-hover:bg-cyan-500/30 group-hover:text-white transition-colors">
+                <Edit3 className="h-3 w-3" />
+              </span>
+            </button>
+          ) : (
+            <div className="glass-card-3d flex items-center gap-2 rounded-xl px-2 py-1.5 min-w-0">
+              <div className="orb-3d-blue flex h-7 w-7 items-center justify-center rounded-full text-[10px] font-bold text-white shrink-0">
+                {adminInitials}
+              </div>
+              <div className="min-w-0">
+                <p className="text-[10.5px] font-bold text-white truncate leading-tight">
+                  {t('সাব-অ্যাডমিন', 'Sub Admin')}
+                </p>
+                <p className="text-[9px] text-sky-200/80 truncate">{staffEmail}</p>
+              </div>
             </div>
-            <div className="min-w-0">
-              <p className="text-[10.5px] font-bold text-white truncate leading-tight">
-                {isAdmin ? t('সুপার অ্যাডমিন', 'Super Admin') : t('সাব-অ্যাডমিন', 'Sub Admin')}
-              </p>
-              <p className="text-[9px] text-sky-200/80 truncate">{staffEmail}</p>
-            </div>
-          </div>
+          )}
 
           {isAdmin && (onSwitchToSubAdminPreview || onSwitchToCitizenPreview) && (
             <div className="grid grid-cols-2 gap-1">
@@ -1838,6 +2681,30 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                 <span>{lang === 'bn' ? 'বাংলা' : 'EN'}</span>
                 <ChevronDown className="h-3 w-3 text-slate-400" />
               </button>
+
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setShowAdminProfileModal(true)}
+                  title={t('অ্যাডমিন প্রোফাইল এডিট করুন', 'Edit Admin Profile')}
+                  aria-label={t('অ্যাডমিন প্রোফাইল এডিট করুন', 'Edit Admin Profile')}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-cyan-400/45 bg-[#0B224B] pl-1 pr-2 text-xs font-semibold text-white hover:border-cyan-300 hover:bg-cyan-950/70 transition-colors cursor-pointer"
+                >
+                  {adminProfile?.photoUrl ? (
+                    <img
+                      src={adminProfile.photoUrl}
+                      alt={adminDisplayName}
+                      className="h-6 w-6 rounded-md object-cover border border-cyan-300/60 shrink-0"
+                    />
+                  ) : (
+                    <span className="orb-3d-blue flex h-6 w-6 items-center justify-center rounded-md text-[10px] font-bold text-white shrink-0">
+                      {adminInitials}
+                    </span>
+                  )}
+                  <span className="hidden md:inline max-w-[130px] truncate">{adminDisplayName}</span>
+                  <Edit3 className="h-3 w-3 text-cyan-300 shrink-0" />
+                </button>
+              )}
             </div>
           </div>
         </header>
@@ -1876,7 +2743,9 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     <div className="min-w-0">
                       <h1 className="truncate text-base font-bold tracking-tight text-white md:text-lg drop-shadow">
                         {isAdmin
-                          ? t('স্বাগতম, অ্যাডমিন!', 'Welcome Back, Admin!')
+                          ? adminProfile?.name
+                            ? `${t('স্বাগতম', 'Welcome Back')}, ${adminProfile.name}!`
+                            : t('স্বাগতম, অ্যাডমিন!', 'Welcome Back, Admin!')
                           : t('স্বাগতম, সাব-অ্যাডমিন!', 'Welcome Back, Officer!')}
                       </h1>
                       <div className="flex flex-wrap items-center gap-2 text-[11px]">
@@ -1891,6 +2760,16 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                           <CheckCircle2 className="h-2.5 w-2.5" />
                           <span>{t('সিস্টেম সক্রিয়', 'System Online')}</span>
                         </button>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => setShowAdminProfileModal(true)}
+                            className="inline-flex items-center gap-1 rounded-full border border-white/35 bg-white/15 px-2.5 py-0.5 text-[10px] font-semibold text-white hover:bg-white/25 transition-colors cursor-pointer"
+                          >
+                            <Edit3 className="h-2.5 w-2.5 text-cyan-100" />
+                            <span>{t('প্রোফাইল এডিট', 'Edit Profile')}</span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -2555,6 +3434,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               smsProviderName={settings.smsProviderName}
               staffEmail={staffEmail}
               staffUid={staffUid}
+              actorRole={role}
               theme="dark"
             />
           )}
@@ -2574,6 +3454,8 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       id: 'rejected' as const,
                       label: `বাতিল (${beneficiaries.filter((b) => b.status === 'rejected').length})`,
                     },
+                    { id: 'correction' as const, label: `সংশোধন (${correctionCount})` },
+                    { id: 'suspended' as const, label: `স্থগিত (${suspendedCount})` },
                   ].map((f) => (
                     <button
                       key={f.id}
@@ -2919,6 +3801,18 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                                     OTP ভেরিফাইড
                                   </span>
                                 )}
+                                {b.isSuspended && (
+                                  <span className="inline-flex items-center gap-1 rounded-md border border-rose-400/50 bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200">
+                                    <Ban className="h-3 w-3" />
+                                    স্থগিত
+                                  </span>
+                                )}
+                                {b.correctionRequested && (
+                                  <span className="inline-flex items-center gap-1 rounded-md border border-amber-400/50 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
+                                    <AlertCircle className="h-3 w-3" />
+                                    সংশোধন অনুরোধকৃত
+                                  </span>
+                                )}
                               </div>
                               <p className="text-xs text-slate-300">
                                 পিতা: {b.fatherName} · মাতা: {b.motherName}
@@ -2945,6 +3839,16 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                               )}
                               {b.status === 'rejected' && b.rejectionReason && (
                                 <p className="text-xs text-red-400">কারণ: {b.rejectionReason}</p>
+                              )}
+                              {b.correctionRequested && b.correctionNote && (
+                                <p className="text-xs text-amber-300">
+                                  সংশোধন নোট: {b.correctionNote}
+                                </p>
+                              )}
+                              {b.isSuspended && b.suspensionReason && (
+                                <p className="text-xs text-rose-300">
+                                  স্থগিতের কারণ: {b.suspensionReason}
+                                </p>
                               )}
                             </div>
                           </div>
@@ -3030,6 +3934,40 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                                 <span>আইডি কার্ড ও QR</span>
                               </button>
                             )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCorrectionTarget(b);
+                                setCorrectionNote(b.correctionNote || '');
+                              }}
+                              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-400/45 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 cursor-pointer"
+                            >
+                              <AlertCircle className="h-3.5 w-3.5" />
+                              <span>সংশোধন অনুরোধ</span>
+                            </button>
+                            {isAdmin &&
+                              (b.isSuspended ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleReactivateBeneficiary(b)}
+                                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-emerald-400/45 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 cursor-pointer"
+                                >
+                                  <CheckCircle2 className="h-3.5 w-3.5" />
+                                  <span>পুনরায় সক্রিয়</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSuspendTarget(b);
+                                    setSuspendReason('');
+                                  }}
+                                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/25 cursor-pointer"
+                                >
+                                  <Ban className="h-3.5 w-3.5" />
+                                  <span>স্থগিত করুন</span>
+                                </button>
+                              ))}
                           </div>
                         </div>
                       ))
@@ -3191,6 +4129,8 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                               setPMarketPrice('');
                               setPStockQty('');
                               setPUnitPerBen('1');
+                              setPImageUrl('');
+                              setPNotifyPriceChange(true);
                             }}
                             className="text-xs font-medium text-slate-400 hover:text-white cursor-pointer"
                           >
@@ -3285,6 +4225,57 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                         </div>
                       </div>
 
+                      {/* Optional Product Image Upload */}
+                      <div className="flex items-center gap-3 rounded-xl border border-sky-400/25 bg-[#061028] p-3">
+                        {pImageUrl ? (
+                          <img
+                            src={pImageUrl}
+                            alt="পণ্যের ছবি"
+                            className="h-12 w-12 rounded-xl object-cover border border-cyan-400/50 shrink-0"
+                          />
+                        ) : (
+                          <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-dashed border-cyan-400/40 bg-[#0A1B45] text-cyan-300 shrink-0">
+                            <Package className="h-5 w-5" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <p className="text-[11px] font-semibold text-white">পণ্যের ছবি (ঐচ্ছিক)</p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <label className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-100 hover:bg-cyan-500/25 cursor-pointer">
+                              <Camera className="h-3 w-3" />
+                              <span>{pImageUrl ? 'ছবি পরিবর্তন' : 'ছবি আপলোড'}</span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="sr-only"
+                                onChange={handleProductImageSelect}
+                              />
+                            </label>
+                            {pImageUrl && (
+                              <button
+                                type="button"
+                                onClick={() => setPImageUrl('')}
+                                className="text-[11px] text-rose-300 hover:underline cursor-pointer"
+                              >
+                                মুছুন
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {editingProduct && Number(pFairPrice) !== editingProduct.fairPrice && (
+                        <label className="flex items-center gap-2 rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-100 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={pNotifyPriceChange}
+                            onChange={(e) => setPNotifyPriceChange(e.target.checked)}
+                            className="h-4 w-4 rounded border-slate-600 bg-slate-800 text-amber-500"
+                          />
+                          <span>মূল্য পরিবর্তনের নোটিফিকেশন সকল গ্রাহককে পাঠান</span>
+                        </label>
+                      )}
+
                       <button
                         type="submit"
                         disabled={pSaving}
@@ -3341,11 +4332,19 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                               key={p.id}
                               className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5"
                             >
-                              <div className="min-w-0 flex-1 space-y-1">
-                                <p className="text-sm font-bold text-white">
-                                  {p.name}{' '}
-                                  <span className="font-normal text-slate-400">({p.unit})</span>
-                                </p>
+                              <div className="flex items-start gap-3 min-w-0 flex-1">
+                                {p.imageUrl && (
+                                  <img
+                                    src={p.imageUrl}
+                                    alt={p.name}
+                                    className="h-11 w-11 rounded-xl object-cover border border-cyan-400/40 shrink-0 mt-0.5"
+                                  />
+                                )}
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <p className="text-sm font-bold text-white">
+                                    {p.name}{' '}
+                                    <span className="font-normal text-slate-400">({p.unit})</span>
+                                  </p>
                                 <p className="font-mono text-xs text-emerald-300 tabular-nums">
                                   ন্যায্য মূল্য: {formatCurrency(p.fairPrice)}
                                   {p.marketPrice ? ` · বাজার দর: ${formatCurrency(p.marketPrice)}` : ''}
@@ -3372,6 +4371,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                                     </div>
                                   </div>
                                 )}
+                                </div>
                               </div>
 
                               {isAdmin && (
@@ -3411,6 +4411,8 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                                           ? String(p.unitPerBeneficiary)
                                           : '1'
                                       );
+                                      setPImageUrl(p.imageUrl || '');
+                                      setPNotifyPriceChange(true);
                                     }}
                                     className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-700 text-slate-300 hover:bg-white/5 cursor-pointer"
                                     aria-label="সম্পাদনা"
@@ -3500,13 +4502,26 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     onSubmit={handleCreateSchedule}
                     className="glass-card-3d rounded-2xl p-5 space-y-4"
                   >
-                    <div>
-                      <h3 className="text-base font-bold text-white">
-                        নতুন বিতরণ দিবস তৈরি করুন
-                      </h3>
-                      <p className="text-xs text-slate-300">
-                        মাসিক নির্ধারিত সংখ্যা: মাসে {settings.monthlyFrequency} বার
-                      </p>
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <h3 className="text-base font-bold text-white">
+                          {editingSchedule
+                            ? 'বিতরণ সময়সূচি সম্পাদনা করুন'
+                            : 'নতুন বিতরণ দিবস তৈরি করুন'}
+                        </h3>
+                        <p className="text-xs text-slate-300">
+                          মাসিক নির্ধারিত সংখ্যা: মাসে {settings.monthlyFrequency} বার
+                        </p>
+                      </div>
+                      {editingSchedule && (
+                        <button
+                          type="button"
+                          onClick={resetScheduleForm}
+                          className="text-xs text-slate-400 hover:text-white cursor-pointer"
+                        >
+                          বাতিল
+                        </button>
+                      )}
                     </div>
 
                     <div>
@@ -3580,31 +4595,85 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                           আগে &ldquo;পণ্য ও মূল্য&rdquo; মেনু থেকে পণ্য যোগ করুন।
                         </p>
                       ) : (
-                        <div className="max-h-48 overflow-y-auto rounded-xl border border-sky-400/25 bg-[#061028] divide-y divide-slate-800">
+                        <div className="max-h-60 overflow-y-auto rounded-xl border border-sky-400/25 bg-[#061028] divide-y divide-slate-800">
                           {products
-                            .filter((p) => p.isActive)
+                            .filter((p) => p.isActive || sSelectedProductIds.includes(p.id))
                             .map((p) => {
                               const checked = sSelectedProductIds.includes(p.id);
+                              const ov = sItemOverrides[p.id];
                               return (
-                                <label
-                                  key={p.id}
-                                  className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs hover:bg-white/5 cursor-pointer"
-                                >
-                                  <span className="flex items-center gap-2">
-                                    <input
-                                      type="checkbox"
-                                      checked={checked}
-                                      onChange={() => toggleScheduleProduct(p.id)}
-                                      className="h-4 w-4 rounded border-slate-600 bg-slate-800 text-emerald-500"
-                                    />
-                                    <span className="font-medium text-slate-200">
-                                      {p.name} ({p.unit})
+                                <div key={p.id} className="px-3 py-2.5 text-xs hover:bg-white/5 space-y-2">
+                                  <label className="flex items-center justify-between gap-2 cursor-pointer">
+                                    <span className="flex items-center gap-2">
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={() => toggleScheduleProduct(p.id)}
+                                        className="h-4 w-4 rounded border-slate-600 bg-slate-800 text-emerald-500"
+                                      />
+                                      <span className="font-medium text-slate-200">
+                                        {p.name} ({p.unit})
+                                      </span>
                                     </span>
-                                  </span>
-                                  <span className="font-mono text-emerald-300 tabular-nums">
-                                    {formatCurrency(p.fairPrice)}
-                                  </span>
-                                </label>
+                                    <span className="font-mono text-emerald-300 tabular-nums">
+                                      {formatCurrency(
+                                        ov?.price !== undefined && ov.price !== ''
+                                          ? Number(ov.price) || 0
+                                          : p.fairPrice
+                                      )}
+                                    </span>
+                                  </label>
+                                  {checked && (
+                                    <div className="grid grid-cols-2 gap-2 pl-6">
+                                      <div>
+                                        <span className="block text-[10px] text-slate-400">
+                                          পরিমাণ (গুণিতক)
+                                        </span>
+                                        <input
+                                          type="number"
+                                          min={0.5}
+                                          step="0.5"
+                                          value={ov?.quantity ?? '1'}
+                                          onChange={(e) => {
+                                            const qtyVal = e.target.value;
+                                            const n = Number(qtyVal);
+                                            setSItemOverrides((prev) => ({
+                                              ...prev,
+                                              [p.id]: {
+                                                ...prev[p.id],
+                                                quantity: qtyVal,
+                                                ...(n > 0 && !Number.isNaN(n)
+                                                  ? { price: String(Math.round(p.fairPrice * n)) }
+                                                  : {}),
+                                              },
+                                            }));
+                                          }}
+                                          className="mt-0.5 w-full rounded-lg border border-slate-700 bg-[#0A183D] px-2 py-1 font-mono text-[11px] text-white"
+                                        />
+                                      </div>
+                                      <div>
+                                        <span className="block text-[10px] text-slate-400">
+                                          কাস্টম মূল্য (৳)
+                                        </span>
+                                        <input
+                                          type="number"
+                                          min={0}
+                                          value={ov?.price ?? String(p.fairPrice)}
+                                          onChange={(e) =>
+                                            setSItemOverrides((prev) => ({
+                                              ...prev,
+                                              [p.id]: {
+                                                ...prev[p.id],
+                                                price: e.target.value,
+                                              },
+                                            }))
+                                          }
+                                          className="mt-0.5 w-full rounded-lg border border-slate-700 bg-[#0A183D] px-2 py-1 font-mono text-[11px] text-emerald-300"
+                                        />
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
                               );
                             })}
                         </div>
@@ -3618,12 +4687,28 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       </span>
                     </div>
 
+                    {editingSchedule && (
+                      <label className="flex items-center gap-2 rounded-xl border border-cyan-400/35 bg-cyan-500/10 px-3 py-2 text-xs text-cyan-100 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={sNotifyScheduleChange}
+                          onChange={(e) => setSNotifyScheduleChange(e.target.checked)}
+                          className="h-4 w-4 rounded border-slate-600 bg-slate-800 text-cyan-500"
+                        />
+                        <span>সময়সূচি পরিবর্তনের নোটিফিকেশন সকল গ্রাহককে পাঠান</span>
+                      </label>
+                    )}
+
                     <button
                       type="submit"
                       disabled={sSaving}
                       className="btn-3d-emerald w-full min-h-[44px] rounded-xl px-4 py-2.5 text-sm font-semibold text-white cursor-pointer"
                     >
-                      {sSaving ? 'তৈরি হচ্ছে...' : 'সময়সূচি তৈরি করুন'}
+                      {sSaving
+                        ? 'সংরক্ষণ হচ্ছে...'
+                        : editingSchedule
+                          ? 'সময়সূচি আপডেট করুন'
+                          : 'সময়সূচি তৈরি করুন'}
                     </button>
                   </form>
                 </div>
@@ -3651,7 +4736,19 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       >
                         <div className="flex flex-wrap items-start justify-between gap-3">
                           <div>
-                            <h4 className="text-base font-bold text-white">{sch.title}</h4>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h4 className="text-base font-bold text-white">{sch.title}</h4>
+                              {sch.status === 'cancelled' && (
+                                <span className="rounded-md border border-rose-400/50 bg-rose-500/20 px-2 py-0.5 text-[10px] font-bold text-rose-200">
+                                  বাতিলকৃত
+                                </span>
+                              )}
+                              {sch.status === 'completed' && (
+                                <span className="rounded-md border border-emerald-400/50 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-200">
+                                  বিতরণ সম্পন্ন
+                                </span>
+                              )}
+                            </div>
                             <p className="mt-0.5 text-xs text-sky-200/80">
                               {sch.distributionDate} · {sch.dayName} · {sch.timeRange}
                             </p>
@@ -3665,6 +4762,11 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                                   : sch.location}
                               </span>
                             </p>
+                            {sch.status === 'cancelled' && sch.cancellationReason && (
+                              <p className="mt-1 text-xs text-rose-300">
+                                বাতিলের কারণ: {sch.cancellationReason}
+                              </p>
+                            )}
                           </div>
 
                           <div className="text-right">
@@ -3682,7 +4784,8 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                             {sch.items.map((i) => (
                               <div key={i.productId} className="flex justify-between">
                                 <span>
-                                  {i.name} ({i.unit})
+                                  {i.name} ({i.unit}
+                                  {i.quantity && i.quantity !== 1 ? ` × ${i.quantity}` : ''})
                                 </span>
                                 <span className="font-mono tabular-nums">
                                   {formatCurrency(i.price)}
@@ -3695,8 +4798,9 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3">
                           <button
                             type="button"
+                            disabled={sch.status === 'cancelled'}
                             onClick={() => handleToggleScheduleLock(sch)}
-                            className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                            className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
                               sch.isLocked
                                 ? 'border border-amber-400/45 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
                                 : 'border border-emerald-400/45 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
@@ -3715,19 +4819,54 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                             )}
                           </button>
 
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => handleBroadcastScheduleNotification(sch)}
-                              className="btn-3d-blue inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-white cursor-pointer"
-                            >
-                              <BellRing className="h-3.5 w-3.5" />
-                              <span>
-                                {sch.notificationSent
-                                  ? 'পুনরায় নোটিফিকেশন পাঠান'
-                                  : 'নোটিফিকেশন পাঠান'}
-                              </span>
-                            </button>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {isAdmin && sch.status !== 'cancelled' && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => startEditSchedule(sch)}
+                                  className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-cyan-400/40 bg-cyan-500/15 px-3 py-2 text-xs font-semibold text-cyan-100 hover:bg-cyan-500/25 cursor-pointer"
+                                >
+                                  <Edit3 className="h-3.5 w-3.5" />
+                                  <span>এডিট</span>
+                                </button>
+                                {sch.status !== 'completed' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleMarkScheduleCompleted(sch)}
+                                    className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 cursor-pointer"
+                                  >
+                                    <CheckCircle2 className="h-3.5 w-3.5" />
+                                    <span>সম্পন্ন</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setCancelScheduleTarget(sch);
+                                    setCancelScheduleReason('');
+                                  }}
+                                  className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-rose-400/40 bg-rose-500/15 px-3 py-2 text-xs font-semibold text-rose-200 hover:bg-rose-500/25 cursor-pointer"
+                                >
+                                  <Ban className="h-3.5 w-3.5" />
+                                  <span>বাতিল</span>
+                                </button>
+                              </>
+                            )}
+                            {sch.status !== 'cancelled' && (
+                              <button
+                                type="button"
+                                onClick={() => handleBroadcastScheduleNotification(sch)}
+                                className="btn-3d-blue inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-white cursor-pointer"
+                              >
+                                <BellRing className="h-3.5 w-3.5" />
+                                <span>
+                                  {sch.notificationSent
+                                    ? 'পুনরায় নোটিফিকেশন পাঠান'
+                                    : 'নোটিফিকেশন পাঠান'}
+                                </span>
+                              </button>
+                            )}
                             {isAdmin && (
                               <button
                                 type="button"
@@ -3759,8 +4898,124 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   className="glass-card-3d rounded-2xl p-5 space-y-4"
                 >
                   <h3 className="text-base font-bold text-white">
-                    সকল গ্রাহককে সাধারণ নোটিফিকেশন পাঠান
+                    নোটিফিকেশন ও বিজ্ঞপ্তি পাঠান
                   </h3>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300">
+                        নোটিফিকেশনের ধরন
+                      </label>
+                      <select
+                        value={customNotifType}
+                        onChange={(e) => setCustomNotifType(e.target.value as NotificationType)}
+                        className={`mt-1 ${darkInput}`}
+                      >
+                        <option value="distribution_announcement">সাধারণ / বিতরণ ঘোষণা</option>
+                        <option value="price_update">পণ্যের মূল্য পরিবর্তন</option>
+                        <option value="schedule_change">সময়সূচি পরিবর্তন</option>
+                        <option value="distribution_cancelled">বিতরণ বাতিল বিজ্ঞপ্তি</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300">প্রাপক</label>
+                      <select
+                        value={customNotifAudience}
+                        onChange={(e) =>
+                          setCustomNotifAudience(e.target.value as 'all' | 'ward' | 'selected')
+                        }
+                        className={`mt-1 ${darkInput}`}
+                      >
+                        <option value="all">সকল গ্রাহক</option>
+                        <option value="ward">নির্ধারিত এলাকা / ওয়ার্ড</option>
+                        <option value="selected">নির্বাচিত গ্রাহকগণ</option>
+                      </select>
+                    </div>
+                  </div>
+                  {customNotifAudience === 'ward' && (
+                    <div>
+                      <label className="block text-xs font-medium text-cyan-200">
+                        এলাকা / ওয়ার্ড নির্বাচন করুন
+                      </label>
+                      <select
+                        required
+                        value={customNotifWard}
+                        onChange={(e) => setCustomNotifWard(e.target.value)}
+                        className={`mt-1 ${darkInput}`}
+                      >
+                        <option value="">-- ওয়ার্ড বাছুন --</option>
+                        {wardStats.map(([w, count]) => (
+                          <option key={w} value={w}>
+                            {w} ({count} জন)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  {customNotifAudience === 'selected' && (
+                    <div className="space-y-2 rounded-xl border border-cyan-400/25 bg-[#061028] p-3">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-cyan-200">
+                          গ্রাহক নির্বাচন ({customNotifSelectedEmails.length} জন)
+                        </span>
+                        {customNotifSelectedEmails.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setCustomNotifSelectedEmails([])}
+                            className="text-[11px] text-rose-300 hover:underline cursor-pointer"
+                          >
+                            সব বাদ দিন
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        type="text"
+                        value={customNotifUserSearch}
+                        onChange={(e) => setCustomNotifUserSearch(e.target.value)}
+                        placeholder="নাম, NID বা ওয়ার্ড লিখুন..."
+                        className="w-full rounded-lg border border-slate-700 bg-[#0A183D] px-2.5 py-1.5 text-xs text-white placeholder:text-slate-400"
+                      />
+                      <div className="max-h-36 overflow-y-auto divide-y divide-slate-800">
+                        {beneficiaries
+                          .filter((b) => {
+                            if (!b.ownerEmail) return false;
+                            const q = customNotifUserSearch.trim().toLowerCase();
+                            if (!q) return true;
+                            return (
+                              b.name.toLowerCase().includes(q) ||
+                              b.nidNumber.includes(q) ||
+                              (b.ward || '').toLowerCase().includes(q)
+                            );
+                          })
+                          .slice(0, 50)
+                          .map((b) => {
+                            const checked = customNotifSelectedEmails.includes(b.ownerEmail);
+                            return (
+                              <label
+                                key={b.nidNumber}
+                                className="flex items-center gap-2 py-1.5 text-[11px] text-slate-200 cursor-pointer hover:bg-white/5 px-1"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() =>
+                                    setCustomNotifSelectedEmails((prev) =>
+                                      prev.includes(b.ownerEmail)
+                                        ? prev.filter((em) => em !== b.ownerEmail)
+                                        : [...prev, b.ownerEmail]
+                                    )
+                                  }
+                                  className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-800 text-cyan-500"
+                                />
+                                <span className="truncate font-medium">{b.name}</span>
+                                <span className="ml-auto font-mono text-[10px] text-slate-400 shrink-0">
+                                  {b.ward || b.nidNumber}
+                                </span>
+                              </label>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  )}
                   <div>
                     <label className="block text-xs font-medium text-slate-300">শিরোনাম</label>
                     <input
@@ -3886,7 +5141,22 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
                           <p className="text-[11px] font-semibold text-emerald-400">
-                            {n.targetScope === 'all' ? 'সকল গ্রাহক' : `ব্যক্তিগত (${n.targetEmail})`}
+                            {n.targetScope === 'all'
+                              ? n.targetWard
+                                ? `এলাকা: ${n.targetWard}`
+                                : 'সকল গ্রাহক'
+                              : `ব্যক্তিগত (${n.targetEmail})${n.targetWard ? ` · ${n.targetWard}` : ''}`}
+                            {n.type === 'price_update'
+                              ? ' · মূল্য পরিবর্তন'
+                              : n.type === 'schedule_change'
+                                ? ' · সময়সূচি পরিবর্তন'
+                                : n.type === 'distribution_cancelled'
+                                  ? ' · বিতরণ বাতিল'
+                                  : n.type === 'correction_requested'
+                                    ? ' · সংশোধন অনুরোধ'
+                                    : n.type === 'account_status'
+                                      ? ' · অ্যাকাউন্ট স্ট্যাটাস'
+                                      : ''}
                           </p>
                           <h4 className="text-sm font-bold text-white">{n.title}</h4>
                         </div>
@@ -4096,6 +5366,16 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   )}
                 </div>
               </div>
+
+              {/* Extended Admin Reports (1.9): Users CSV, Daily, QR Attendance, Products, Sub-Admin Activity */}
+              <AdminExtraReportsPanel
+                beneficiaries={beneficiaries}
+                distributions={distributions}
+                schedules={schedules}
+                products={products}
+                subAdmins={subAdmins}
+                auditLogs={auditLogs}
+              />
             </div>
           )}
 
@@ -4393,6 +5673,121 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           {activeTab === 'settings' && isAdmin && (
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
               <div className="space-y-6 lg:col-span-6">
+                {/* Admin Profile Card */}
+                <div className="glass-card-3d rounded-2xl p-5 border border-cyan-400/30 space-y-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      {adminProfile?.photoUrl ? (
+                        <img
+                          src={adminProfile.photoUrl}
+                          alt={adminDisplayName}
+                          className="h-14 w-14 rounded-full object-cover border-2 border-cyan-400/60 shadow-lg shrink-0"
+                        />
+                      ) : (
+                        <div className="orb-3d-blue flex h-14 w-14 items-center justify-center rounded-full text-base font-bold text-white shrink-0">
+                          {adminInitials}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <h3 className="text-base font-bold text-white truncate">
+                          {adminDisplayName}
+                        </h3>
+                        <p className="text-xs text-cyan-300 font-medium truncate">
+                          {adminDesignation}
+                        </p>
+                        <p className="text-[11px] text-slate-300 font-mono truncate">
+                          {staffEmail}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowAdminProfileModal(true)}
+                      className="btn-3d-cyan inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-white shrink-0 cursor-pointer"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                      <span>প্রোফাইল এডিট</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                    <div className="rounded-xl border border-slate-700/70 bg-[#061435]/90 px-3 py-2">
+                      <p className="text-[10px] text-slate-400">পূর্ণ নাম / রিয়েল NID নাম</p>
+                      <p className="font-semibold text-white truncate">{adminDisplayName}</p>
+                    </div>
+                    <div className="rounded-xl border border-slate-700/70 bg-[#061435]/90 px-3 py-2">
+                      <p className="text-[10px] text-slate-400">পদবি / পরিচয়</p>
+                      <p className="font-semibold text-cyan-200 truncate">{adminDesignation}</p>
+                    </div>
+                    <div className="rounded-xl border border-slate-700/70 bg-[#061435]/90 px-3 py-2">
+                      <p className="text-[10px] text-slate-400">NID নম্বর</p>
+                      <p className="font-mono font-semibold text-white">
+                        {adminProfile?.nidNumber || 'নির্ধারিত নয়'}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-slate-700/70 bg-[#061435]/90 px-3 py-2">
+                      <p className="text-[10px] text-slate-400">মোবাইল নম্বর (লগইন পাসওয়ার্ড)</p>
+                      <p className="font-mono font-semibold text-emerald-300">
+                        {adminProfile?.phone || 'নির্ধারিত নয়'}
+                      </p>
+                    </div>
+                    {adminProfile?.altPhone && (
+                      <div className="rounded-xl border border-slate-700/70 bg-[#061435]/90 px-3 py-2">
+                        <p className="text-[10px] text-slate-400">বিকল্প মোবাইল নম্বর</p>
+                        <p className="font-mono text-slate-100">{adminProfile.altPhone}</p>
+                      </div>
+                    )}
+                    {adminProfile?.contactEmail && (
+                      <div className="rounded-xl border border-slate-700/70 bg-[#061435]/90 px-3 py-2">
+                        <p className="text-[10px] text-slate-400">যোগাযোগের ইমেইল</p>
+                        <p className="font-mono text-slate-100 truncate">{adminProfile.contactEmail}</p>
+                      </div>
+                    )}
+                    {adminProfile?.fatherName && (
+                      <div className="rounded-xl border border-slate-700/70 bg-[#061435]/90 px-3 py-2">
+                        <p className="text-[10px] text-slate-400">পিতার নাম</p>
+                        <p className="text-slate-100">{adminProfile.fatherName}</p>
+                      </div>
+                    )}
+                    {adminProfile?.motherName && (
+                      <div className="rounded-xl border border-slate-700/70 bg-[#061435]/90 px-3 py-2">
+                        <p className="text-[10px] text-slate-400">মাতার নাম</p>
+                        <p className="text-slate-100">{adminProfile.motherName}</p>
+                      </div>
+                    )}
+                    {adminProfile?.dateOfBirth && (
+                      <div className="rounded-xl border border-slate-700/70 bg-[#061435]/90 px-3 py-2">
+                        <p className="text-[10px] text-slate-400">জন্ম তারিখ</p>
+                        <p className="font-mono text-slate-100">{adminProfile.dateOfBirth}</p>
+                      </div>
+                    )}
+                    {adminProfile?.bloodGroup && (
+                      <div className="rounded-xl border border-slate-700/70 bg-[#061435]/90 px-3 py-2">
+                        <p className="text-[10px] text-slate-400">রক্তের গ্রুপ</p>
+                        <p className="font-mono font-semibold text-rose-300">{adminProfile.bloodGroup}</p>
+                      </div>
+                    )}
+                    {adminProfile?.officeName && (
+                      <div className="sm:col-span-2 rounded-xl border border-slate-700/70 bg-[#061435]/90 px-3 py-2">
+                        <p className="text-[10px] text-slate-400">প্রতিষ্ঠান / ডিলারশিপ / ওয়ার্ড</p>
+                        <p className="text-slate-100">{adminProfile.officeName}</p>
+                      </div>
+                    )}
+                    {adminProfile?.address && (
+                      <div className="sm:col-span-2 rounded-xl border border-slate-700/70 bg-[#061435]/90 px-3 py-2">
+                        <p className="text-[10px] text-slate-400">কার্যালয় / স্থায়ী ঠিকানা</p>
+                        <p className="text-slate-100">{adminProfile.address}</p>
+                      </div>
+                    )}
+                    {adminProfile?.bio && (
+                      <div className="sm:col-span-2 rounded-xl border border-slate-700/70 bg-[#061435]/90 px-3 py-2">
+                        <p className="text-[10px] text-slate-400">সংক্ষিপ্ত পরিচিতি / নোট</p>
+                        <p className="text-slate-200 whitespace-pre-line">{adminProfile.bio}</p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
                 <form
                   onSubmit={handleSaveSettings}
                   className="glass-card-3d rounded-2xl p-5 space-y-4"
@@ -4486,6 +5881,26 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     </div>
                   </div>
 
+                  {/* Approval Policy Control (Admin-only Final Approval) */}
+                  <div className="rounded-xl border border-amber-400/30 bg-amber-500/10 p-3.5">
+                    <label className="flex items-start gap-2.5 text-xs text-amber-100 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={adminOnlyFinalApproval}
+                        onChange={(e) => setAdminOnlyFinalApproval(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-slate-800 text-amber-500"
+                      />
+                      <span>
+                        <strong className="block text-white">
+                          চূড়ান্ত অনুমোদন শুধুমাত্র অ্যাডমিনের কাছে সংরক্ষিত রাখুন
+                        </strong>
+                        <span className="text-[11px] text-amber-100/80">
+                          চালু থাকলে সাব-অ্যাডমিনরা আবেদন যাচাই ও সংশোধন অনুরোধ করতে পারবেন, তবে চূড়ান্ত অনুমোদন (Approve) শুধু অ্যাডমিন করবেন।
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+
                   <button
                     type="submit"
                     disabled={settingsSaving}
@@ -4496,53 +5911,93 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                 </form>
 
                 <div className="glass-card-3d rounded-2xl p-5 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-base font-bold text-white">
-                      সাব-অ্যাডমিন ও ওয়ার্ড ভিত্তিক ডিলার বরাদ্দ
-                    </h3>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h3 className="text-base font-bold text-white">
+                        সাব-অ্যাডমিন ও ওয়ার্ড ভিত্তিক ডিলার বরাদ্দ
+                      </h3>
+                      <p className="mt-0.5 text-[11px] text-slate-300">
+                        এখানে দেওয়া Google ইমেইল, নাম, NID নম্বর ও মোবাইল নম্বর (পাসওয়ার্ড) দিয়ে লগইন করলে সরাসরি সাব-অ্যাডমিন প্যানেল ওপেন হবে।
+                      </p>
+                    </div>
                     {editingSubAdmin && (
                       <button
                         type="button"
-                        onClick={() => {
-                          setEditingSubAdmin(null);
-                          setSubEmail('');
-                          setSubName('');
-                          setSubWard('');
-                          setSubDealerName('');
-                          setSubQuota('');
-                          setSubStockNote('');
-                        }}
-                        className="text-xs text-slate-400 hover:text-white cursor-pointer"
+                        onClick={resetSubAdminForm}
+                        className="text-xs text-slate-400 hover:text-white cursor-pointer shrink-0"
                       >
                         বাতিল
                       </button>
                     )}
                   </div>
-                  <form onSubmit={handleSaveSubAdmin} className="space-y-3">
+
+                  {subError && (
+                    <div className="rounded-xl border border-rose-500/40 bg-rose-950/60 px-3 py-2 text-xs text-rose-200">
+                      {subError}
+                    </div>
+                  )}
+
+                  <form noValidate onSubmit={handleSaveSubAdmin} className="space-y-3">
                     <input
                       type="email"
                       required
                       disabled={Boolean(editingSubAdmin)}
                       value={subEmail}
-                      onChange={(e) => setSubEmail(e.target.value)}
-                      placeholder="সাব-অ্যাডমিনের Google ইমেইল"
+                      onChange={(e) => {
+                        setSubEmail(e.target.value);
+                        setSubError(null);
+                      }}
+                      placeholder="সাব-অ্যাডমিনের Google (Gmail) ইমেইল *"
                       className={`${darkInput} disabled:opacity-60`}
                     />
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <input
                         type="text"
                         required
+                        maxLength={VALIDATION_RULES.NAME_MAX}
                         value={subName}
-                        onChange={(e) => setSubName(e.target.value)}
-                        placeholder="কর্মকর্তার নাম"
+                        onChange={(e) => {
+                          setSubName(e.target.value);
+                          setSubError(null);
+                        }}
+                        placeholder="রিয়েল NID নাম (লগইনের জন্য) *"
                         className={darkInput}
                       />
                       <input
                         type="text"
+                        inputMode="numeric"
                         required
+                        maxLength={17}
+                        value={subNid}
+                        onChange={(e) => {
+                          setSubNid(normalizeDigits(e.target.value).replace(/[^\d]/g, ''));
+                          setSubError(null);
+                        }}
+                        placeholder="NID নম্বর (১০-১৭ ডিজিট) *"
+                        className={`font-mono ${darkInput}`}
+                      />
+                      <input
+                        type="tel"
+                        required
+                        maxLength={14}
+                        value={subPhone}
+                        onChange={(e) => {
+                          setSubPhone(normalizeDigits(e.target.value));
+                          setSubError(null);
+                        }}
+                        placeholder="মোবাইল নম্বর (লগইন পাসওয়ার্ড) *"
+                        className={`font-mono ${darkInput}`}
+                      />
+                      <input
+                        type="text"
+                        required
+                        maxLength={120}
                         value={subWard}
-                        onChange={(e) => setSubWard(e.target.value)}
-                        placeholder="ওয়ার্ড / কেন্দ্র (যেমন: ওয়ার্ড ০৪)"
+                        onChange={(e) => {
+                          setSubWard(e.target.value);
+                          setSubError(null);
+                        }}
+                        placeholder="ওয়ার্ড / কেন্দ্র (যেমন: ওয়ার্ড ০৪) *"
                         className={darkInput}
                       />
                       <input
@@ -4571,16 +6026,54 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       placeholder="বরাদ্দকৃত স্টক নোট (যেমন: ৫০০ কেজি চাল, ২০০ লি. তেল)"
                       className={darkInput}
                     />
+
+                    {/* Granular Sub-Admin Permissions (1.3 / 2.5) */}
+                    <div className="rounded-xl border border-cyan-400/25 bg-[#06122E] p-3 space-y-2">
+                      <p className="text-[11px] font-bold text-cyan-200">
+                        সাব-অ্যাডমিন পারমিশন (অনুমতি ও সীমাবদ্ধতা)
+                      </p>
+                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 text-[11px] text-slate-200">
+                        {(
+                          [
+                            ['canApproveUsers', 'গ্রাহক আবেদন অনুমোদন'],
+                            ['canRejectUsers', 'গ্রাহক আবেদন বাতিল'],
+                            ['canRequestCorrection', 'তথ্য সংশোধন অনুরোধ'],
+                            ['canEditBeneficiary', 'গ্রাহক তথ্য ও ছবি এডিট'],
+                            ['canScanQr', 'QR স্ক্যান ও বিতরণ কনফার্ম'],
+                            ['canSendNotifications', 'নোটিফিকেশন প্রেরণ'],
+                            ['canManageScheduleLock', 'সময়সূচি লক/আনলক (ডিফল্ট বন্ধ)'],
+                          ] as Array<[keyof SubAdminPermissions, string]>
+                        ).map(([key, label]) => (
+                          <label key={key} className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(subPermissions[key])}
+                              onChange={(e) =>
+                                setSubPermissions((prev) => ({
+                                  ...prev,
+                                  [key]: e.target.checked,
+                                }))
+                              }
+                              className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-800 text-cyan-500"
+                            />
+                            <span className={key === 'canManageScheduleLock' ? 'text-amber-200' : ''}>
+                              {label}
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+
                     <button
                       type="submit"
                       disabled={subSaving}
-                      className="btn-3d-blue min-h-[44px] rounded-xl px-4 py-2 text-sm font-semibold text-white cursor-pointer"
+                      className="btn-3d-blue min-h-[44px] rounded-xl px-4 py-2 text-sm font-semibold text-white cursor-pointer disabled:opacity-60"
                     >
                       {subSaving
                         ? 'সংরক্ষণ হচ্ছে...'
                         : editingSubAdmin
-                          ? 'ডিলার কোটা আপডেট করুন'
-                          : 'সাব-অ্যাডমিন ও কোটা যুক্ত করুন'}
+                          ? 'তথ্য, কোটা ও পারমিশন আপডেট করুন'
+                          : 'সাব-অ্যাডমিন যুক্ত করুন'}
                     </button>
                   </form>
 
@@ -4595,28 +6088,72 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                         const quota = sa.beneficiaryQuota || 0;
                         const pct =
                           quota > 0 ? Math.min(100, Math.round((wardRegistered / quota) * 100)) : 0;
+                        const confirmedCount = distributions.filter(
+                          (d) => normalizeEmail(d.confirmedByEmail) === normalizeEmail(sa.email)
+                        ).length;
+                        const activePermCount = Object.values({
+                          ...DEFAULT_SUB_ADMIN_PERMISSIONS,
+                          ...(sa.permissions || {}),
+                        }).filter(Boolean).length;
                         return (
                           <div key={sa.email} className="space-y-1.5 py-3 text-xs">
                             <div className="flex items-start justify-between gap-3">
-                              <div className="min-w-0">
-                                <p className="font-semibold text-white">
-                                  {sa.name}
-                                  {sa.dealerName ? ` · ডিলার: ${sa.dealerName}` : ''}
-                                </p>
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <p className="font-semibold text-white">
+                                    {sa.name}
+                                    {sa.dealerName ? ` · ডিলার: ${sa.dealerName}` : ''}
+                                  </p>
+                                  <span
+                                    className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold border ${
+                                      sa.isSuspended
+                                        ? 'border-rose-400/50 bg-rose-500/20 text-rose-200'
+                                        : 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
+                                    }`}
+                                  >
+                                    {sa.isSuspended ? 'স্থগিত' : 'সক্রিয়'}
+                                  </span>
+                                </div>
                                 <p className="text-slate-300">
                                   {sa.email} · {sa.assignedWard}
+                                </p>
+                                {(sa.nidNumber || sa.phone) ? (
+                                  <p className="font-mono text-[11px] text-emerald-300">
+                                    {sa.nidNumber ? `NID: ${sa.nidNumber}` : ''}
+                                    {sa.nidNumber && sa.phone ? ' · ' : ''}
+                                    {sa.phone ? `ফোন (পাসওয়ার্ড): ${sa.phone}` : ''}
+                                  </p>
+                                ) : (
+                                  <p className="text-[11px] text-amber-300">
+                                    লগইন যাচাইয়ের জন্য "এডিট" করে NID ও মোবাইল নম্বর যুক্ত করুন।
+                                  </p>
+                                )}
+                                <p className="font-mono text-[10.5px] text-sky-200/80">
+                                  বিতরণ কনফার্ম: {confirmedCount} বার · সক্রিয় পারমিশন: {activePermCount}/7
                                 </p>
                                 {sa.stockQuotaNote && (
                                   <p className="text-[11px] text-cyan-200">{sa.stockQuotaNote}</p>
                                 )}
                               </div>
-                              <div className="flex items-center gap-2 shrink-0">
+                              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleSuspendSubAdmin(sa)}
+                                  className={`font-medium hover:underline cursor-pointer ${
+                                    sa.isSuspended ? 'text-emerald-300' : 'text-amber-300'
+                                  }`}
+                                >
+                                  {sa.isSuspended ? 'সক্রিয়' : 'স্থগিত'}
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => {
+                                    setSubError(null);
                                     setEditingSubAdmin(sa);
                                     setSubEmail(sa.email);
                                     setSubName(sa.name);
+                                    setSubNid(sa.nidNumber || '');
+                                    setSubPhone(sa.phone || '');
                                     setSubWard(sa.assignedWard);
                                     setSubDealerName(sa.dealerName || '');
                                     setSubQuota(
@@ -4625,10 +6162,14 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                                         : ''
                                     );
                                     setSubStockNote(sa.stockQuotaNote || '');
+                                    setSubPermissions({
+                                      ...DEFAULT_SUB_ADMIN_PERMISSIONS,
+                                      ...(sa.permissions || {}),
+                                    });
                                   }}
                                   className="text-cyan-300 hover:underline font-medium cursor-pointer"
                                 >
-                                  কোটা এডিট
+                                  এডিট
                                 </button>
                                 <button
                                   type="button"
@@ -4712,8 +6253,20 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                         <span className="flex items-center gap-1.5">
                           <Database className="h-3.5 w-3.5 text-cyan-400" /> Supabase PostgreSQL
                         </span>
-                        <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 font-semibold">
-                          সংযুক্ত ও প্রস্তুত
+                        <span
+                          className={`text-[10px] px-2 py-0.5 rounded border font-semibold ${
+                            supabaseTablesExist === false
+                              ? 'bg-amber-500/20 text-amber-300 border-amber-400/30'
+                              : 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30'
+                          }`}
+                        >
+                          {supabaseTesting
+                            ? 'যাচাই হচ্ছে...'
+                            : supabaseTablesExist === true
+                              ? '৪/৪ টেবিল সক্রিয়'
+                              : supabaseTablesExist === false
+                                ? 'স্কিমা বাকি'
+                                : 'সংযুক্ত ও প্রস্তুত'}
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-300 font-mono truncate">
@@ -4727,10 +6280,48 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     </div>
                   </div>
 
+                  {/* Live 4-table row counts */}
+                  {supabaseCounts && supabaseTablesExist && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                      <div className="rounded-lg border border-slate-700/70 bg-slate-900/70 px-2.5 py-2">
+                        <p className="text-[10px] text-slate-400 font-mono">beneficiaries</p>
+                        <p className="text-sm font-bold text-emerald-300">{supabaseCounts.beneficiaries}</p>
+                      </div>
+                      <div className="rounded-lg border border-slate-700/70 bg-slate-900/70 px-2.5 py-2">
+                        <p className="text-[10px] text-slate-400 font-mono">distributions</p>
+                        <p className="text-sm font-bold text-cyan-300">{supabaseCounts.distributions}</p>
+                      </div>
+                      <div className="rounded-lg border border-slate-700/70 bg-slate-900/70 px-2.5 py-2">
+                        <p className="text-[10px] text-slate-400 font-mono">expenses</p>
+                        <p className="text-sm font-bold text-amber-300">{supabaseCounts.expenses}</p>
+                      </div>
+                      <div className="rounded-lg border border-slate-700/70 bg-slate-900/70 px-2.5 py-2">
+                        <p className="text-[10px] text-slate-400 font-mono">products</p>
+                        <p className="text-sm font-bold text-blue-300">{supabaseCounts.products}</p>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Status message banner */}
                   {supabaseStatusMsg && (
-                    <div className="rounded-xl border border-cyan-400/30 bg-cyan-950/40 p-3 text-xs text-cyan-200 flex items-start gap-2">
-                      <Zap className="h-4 w-4 text-cyan-400 shrink-0 mt-0.5" />
+                    <div
+                      className={`rounded-xl border p-3 text-xs flex items-start gap-2 ${
+                        supabaseStatusTone === 'error'
+                          ? 'border-rose-400/40 bg-rose-950/50 text-rose-200'
+                          : supabaseStatusTone === 'warn'
+                            ? 'border-amber-400/40 bg-amber-950/40 text-amber-200'
+                            : 'border-emerald-400/35 bg-emerald-950/40 text-emerald-200'
+                      }`}
+                    >
+                      <Zap
+                        className={`h-4 w-4 shrink-0 mt-0.5 ${
+                          supabaseStatusTone === 'error'
+                            ? 'text-rose-400'
+                            : supabaseStatusTone === 'warn'
+                              ? 'text-amber-400'
+                              : 'text-emerald-400'
+                        }`}
+                      />
                       <span>{supabaseStatusMsg}</span>
                     </div>
                   )}
@@ -4784,6 +6375,16 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       <ExternalLink className="h-3.5 w-3.5" />
                       <span>সুপাবেজ SQL Editor খুলুন</span>
                     </a>
+
+                    <a
+                      href={SUPABASE_TABLE_EDITOR_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="rounded-xl border border-blue-400/40 bg-blue-950/60 hover:bg-blue-900/60 px-3.5 py-2 text-xs font-semibold text-blue-200 flex items-center gap-2 cursor-pointer transition-all"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      <span>Table Editor দেখুন</span>
+                    </a>
                   </div>
 
                   {/* Step-by-Step Bengali Connection Guideline */}
@@ -4803,21 +6404,36 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                           <span className="text-[10.5px] text-emerald-400 font-mono">active</span>
                         </div>
                         <p className="text-[11px] leading-relaxed text-slate-300">
-                          আপনার সুপাবেজ প্রজেক্ট <code className="text-cyan-300 bg-slate-800 px-1 py-0.5 rounded">{SUPABASE_PROJECT_REF}</code> এর URL এবং Publishable ও Secret Key সফলভাবে কনফিগার করা হয়েছে।
+                          আপনার সুপাবেজ প্রজেক্ট <code className="text-cyan-300 bg-slate-800 px-1 py-0.5 rounded">{SUPABASE_PROJECT_REF}</code> এর URL ও Publishable Key সংযুক্ত আছে। (Vercel-এ অতিরিক্ত নিরাপত্তার জন্য Environment Variables-এ <code className="text-cyan-300">SUPABASE_SECRET_KEY</code> যুক্ত করতে পারেন।)
                         </p>
                       </div>
 
-                      <div className="rounded-lg bg-slate-900/60 border border-cyan-500/30 p-3 space-y-1.5">
-                        <p className="font-semibold text-white flex items-center justify-between">
-                          <span>ধাপ ৩: সুপাবেজে PostgreSQL স্কিমা টেবিল চালু করুন</span>
-                          <span className="text-[10px] text-amber-300 bg-amber-500/15 border border-amber-400/30 px-1.5 py-0.5 rounded">
-                            প্রয়োজনীয়
+                      <div
+                        className={`rounded-lg bg-slate-900/60 border p-3 space-y-1.5 ${
+                          supabaseTablesExist ? 'border-emerald-500/35' : 'border-cyan-500/30'
+                        }`}
+                      >
+                        <p className="font-semibold text-white flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5">
+                            {supabaseTablesExist && (
+                              <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                            )}
+                            ধাপ ৩: সুপাবেজে PostgreSQL স্কিমা টেবিল চালু করুন
                           </span>
+                          {supabaseTablesExist ? (
+                            <span className="text-[10px] text-emerald-300 bg-emerald-500/15 border border-emerald-400/30 px-1.5 py-0.5 rounded shrink-0">
+                              সম্পন্ন (৪/৪)
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-amber-300 bg-amber-500/15 border border-amber-400/30 px-1.5 py-0.5 rounded shrink-0">
+                              প্রয়োজনীয়
+                            </span>
+                          )}
                         </p>
                         <p className="text-[11px] leading-relaxed text-slate-300">
                           ১. উপরের <strong>"SQL Schema DDL কপি"</strong> বাটনে ক্লিক করে পুরো স্কিমা স্ক্রিপ্ট কপি করুন।<br />
-                          ২. পাশের <strong>"সুপাবেজ SQL Editor খুলুন"</strong> বাটনে ক্লিক করুন (অথবা আপনার ড্যাশবোর্ডের SQL Editor-এ যান)।<br />
-                          ৩. কপি করা কোডটি পেস্ট করে <strong>"RUN"</strong> বাটনে চাপ দিন। এটি <code className="text-cyan-300">beneficiaries</code>, <code className="text-cyan-300">distributions</code>, <code className="text-cyan-300">expenses</code>, ও <code className="text-cyan-300">products</code> টেবিলগুলো তৈরি করবে।
+                          ২. পাশের <strong>"সুপাবেজ SQL Editor খুলুন"</strong> বাটনে ক্লিক করে পেস্ট ও <strong>"Run"</strong> চাপুন।<br />
+                          ৩. SQL Editor-এ <code className="text-emerald-300 bg-slate-800 px-1 py-0.5 rounded">Success. No rows returned</code> দেখালে চিন্তার কিছু নেই — এটিই <strong>সফলভাবে টেবিল তৈরির</strong> বার্তা! (নতুন স্ক্রিপ্ট Run করলে শেষে ৪টি টেবিলের তালিকাও দেখাবে।)
                         </p>
                       </div>
 
@@ -4826,12 +6442,27 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                           ধাপ ৪: ফায়ারবেজ থেকে এক ক্লিকে সম্পূর্ণ ডাটা সিঙ্ক
                         </p>
                         <p className="text-[11px] leading-relaxed text-slate-300">
-                          টেবিল তৈরি হয়ে গেলে উপরের <strong>"ফায়ারবেজ ➔ সুপাবেজে ডাটা সিঙ্ক করুন"</strong> বাটনে ক্লিক করুন। ফায়ারবেজের সকল গ্রাহক, বিতরণ তালিকা, পণ্য ও খরচের হিসাব স্বয়ংক্রিয়ভাবে সুপাবেজের রিলেশনাল টেবিলে সিঙ্ক ও ব্যাকআপ হয়ে যাবে!
+                          টেবিল তৈরি হয়ে গেলে উপরের <strong>"ফায়ারবেজ ➔ সুপাবেজে ডাটা সিঙ্ক করুন"</strong> বাটনে ক্লিক করুন। তারপর <strong>"Table Editor দেখুন"</strong> বাটনে গিয়ে আপনার সকল গ্রাহক, বিতরণ, খরচ ও পণ্যের লাইভ সারিগুলো দেখতে পারবেন!
                         </p>
                       </div>
                     </div>
                   </div>
                 </div>
+
+                {/* Security, RBAC, Session, Audit Log & JSON Backup/Recovery (1.10) */}
+                <SecurityAuditBackupPanel
+                  staffEmail={staffEmail}
+                  settings={settings}
+                  products={products}
+                  schedules={schedules}
+                  beneficiaries={beneficiaries}
+                  distributions={distributions}
+                  expenses={expenses}
+                  subAdmins={subAdmins}
+                  auditLogs={auditLogs}
+                  onLogout={onLogout}
+                  onNotice={showSuccess}
+                />
 
                 <div className="glass-card-3d rounded-2xl p-6 space-y-5">
                   <div className="flex items-start gap-3">
@@ -5157,6 +6788,163 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           onSaved={(msg) => {
             setEditIdTarget(null);
             showSuccess(msg);
+          }}
+        />
+      )}
+
+      {/* Request Information Correction Modal (1.2) */}
+      {correctionTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleRequestCorrectionSubmit}
+            className="glass-card-3d w-full max-w-md rounded-2xl p-6 space-y-4 shadow-2xl"
+          >
+            <h3 className="text-base font-bold text-white">তথ্য সংশোধনের অনুরোধ পাঠান</h3>
+            <p className="text-xs text-slate-300">
+              গ্রাহক: {correctionTarget.name} (NID: {correctionTarget.nidNumber})
+            </p>
+            <textarea
+              required
+              minLength={3}
+              maxLength={300}
+              rows={3}
+              value={correctionNote}
+              onChange={(e) => setCorrectionNote(e.target.value)}
+              placeholder="কোন তথ্যটি সংশোধন করতে হবে তা স্পষ্টভাবে লিখুন (যেমন: পিতার নামের বানান ও স্পষ্ট ছবি দিন)।"
+              className="w-full rounded-xl border border-amber-400/35 bg-[#061028] p-3 text-sm text-white focus:border-amber-400 focus:outline-none"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setCorrectionTarget(null);
+                  setCorrectionNote('');
+                }}
+                className="min-h-[40px] rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="submit"
+                disabled={correctionSaving}
+                className="min-h-[40px] rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-500 cursor-pointer disabled:opacity-60"
+              >
+                {correctionSaving ? 'পাঠানো হচ্ছে...' : 'অনুরোধ পাঠান'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Suspend Beneficiary Account Modal (1.2) */}
+      {suspendTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleConfirmSuspendBeneficiary}
+            className="glass-card-3d w-full max-w-md rounded-2xl p-6 space-y-4 shadow-2xl"
+          >
+            <h3 className="text-base font-bold text-white">গ্রাহক অ্যাকাউন্ট স্থগিত করুন</h3>
+            <p className="text-xs text-slate-300">
+              গ্রাহক: {suspendTarget.name} (NID: {suspendTarget.nidNumber})। স্থগিত অবস্থায় QR স্ক্যান দিয়ে পণ্য গ্রহণ করা যাবে না।
+            </p>
+            <textarea
+              required
+              maxLength={300}
+              rows={3}
+              value={suspendReason}
+              onChange={(e) => setSuspendReason(e.target.value)}
+              placeholder="স্থগিত করার কারণ লিখুন..."
+              className="w-full rounded-xl border border-rose-400/35 bg-[#061028] p-3 text-sm text-white focus:border-rose-400 focus:outline-none"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSuspendTarget(null);
+                  setSuspendReason('');
+                }}
+                className="min-h-[40px] rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="submit"
+                disabled={suspendSaving}
+                className="min-h-[40px] rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500 cursor-pointer disabled:opacity-60"
+              >
+                {suspendSaving ? 'স্থগিত হচ্ছে...' : 'স্থগিত নিশ্চিত করুন'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Cancel Distribution Schedule Modal (1.5) */}
+      {cancelScheduleTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleCancelScheduleSubmit}
+            className="glass-card-3d w-full max-w-md rounded-2xl p-6 space-y-4 shadow-2xl"
+          >
+            <h3 className="text-base font-bold text-white">বিতরণ সময়সূচি বাতিল করুন</h3>
+            <p className="text-xs text-slate-300">
+              সময়সূচি: {cancelScheduleTarget.title} ({cancelScheduleTarget.distributionDate})। বাতিল করলে এটি স্থায়ীভাবে লক হবে এবং সকল গ্রাহককে বিজ্ঞপ্তি পাঠানো হবে।
+            </p>
+            <textarea
+              required
+              maxLength={300}
+              rows={3}
+              value={cancelScheduleReason}
+              onChange={(e) => setCancelScheduleReason(e.target.value)}
+              placeholder="বাতিলের কারণ লিখুন (যেমন: দুর্যোগপূর্ণ আবহাওয়া / সরবরাহ বিলম্ব)..."
+              className="w-full rounded-xl border border-rose-400/35 bg-[#061028] p-3 text-sm text-white focus:border-rose-400 focus:outline-none"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setCancelScheduleTarget(null);
+                  setCancelScheduleReason('');
+                }}
+                className="min-h-[40px] rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 cursor-pointer"
+              >
+                ফিরে যান
+              </button>
+              <button
+                type="submit"
+                disabled={cancelScheduleSaving}
+                className="min-h-[40px] rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500 cursor-pointer disabled:opacity-60"
+              >
+                {cancelScheduleSaving ? 'বাতিল হচ্ছে...' : 'বাতিল ও বিজ্ঞপ্তি পাঠান'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Admin Profile Edit Modal */}
+      {isAdmin && (
+        <AdminProfileModal
+          open={showAdminProfileModal}
+          staffUid={staffUid}
+          staffEmail={staffEmail}
+          profile={adminProfile}
+          onClose={() => setShowAdminProfileModal(false)}
+          onSaved={(updated, notice) => {
+            onAdminProfileUpdated?.(updated);
+            showSuccess(notice || 'অ্যাডমিন প্রোফাইল সফলভাবে আপডেট হয়েছে।');
           }}
         />
       )}

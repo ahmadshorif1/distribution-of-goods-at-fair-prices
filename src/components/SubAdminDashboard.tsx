@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
+  Ban,
   BarChart3,
   Bell,
   BellRing,
@@ -53,8 +55,10 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
+  DEFAULT_SUB_ADMIN_PERMISSIONS,
   VALIDATION_RULES,
   type AppNotification,
+  type AuditLogEntry,
   type Beneficiary,
   type DistributionRecord,
   type DistributionSchedule,
@@ -62,6 +66,7 @@ import {
   type ProgramSettings,
   type SmsLog,
   type StockLog,
+  type SubAdminPermissions,
 } from '../types';
 import {
   buildQrPayload,
@@ -85,6 +90,7 @@ import {
 } from './SubAdmin3DIllustrations';
 import { useNotificationReadState } from '../hooks/useNotificationReadState';
 import { sendSmsAndLog } from '../services/gateway';
+import { recordAuditLog } from '../services/auditService';
 
 export type SubAdminTab =
   | 'overview'
@@ -106,6 +112,8 @@ interface SubAdminDashboardProps {
   dealerName?: string;
   beneficiaryQuota?: number;
   stockQuotaNote?: string;
+  permissions?: SubAdminPermissions;
+  auditLogs?: AuditLogEntry[];
   isAdminPreview?: boolean;
   onExitPreview?: () => void;
   settings: ProgramSettings;
@@ -127,6 +135,8 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
   dealerName,
   beneficiaryQuota,
   stockQuotaNote,
+  permissions,
+  auditLogs = [],
   isAdminPreview = false,
   onExitPreview,
   settings,
@@ -139,6 +149,23 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
   smsLogs = [],
   onLogout,
 }) => {
+  const effectivePerms: SubAdminPermissions = useMemo(
+    () => ({
+      ...DEFAULT_SUB_ADMIN_PERMISSIONS,
+      ...(permissions || {}),
+    }),
+    [permissions]
+  );
+  const scopedWard = !isAdminPreview && assignedWard ? assignedWard.trim() : '';
+  const canApproveNow =
+    isAdminPreview || (effectivePerms.canApproveUsers && !settings.adminOnlyFinalApproval);
+  const canRejectNow = isAdminPreview || effectivePerms.canRejectUsers;
+  const canRequestCorrectionNow = isAdminPreview || effectivePerms.canRequestCorrection;
+  const canEditBeneficiaryNow = isAdminPreview || effectivePerms.canEditBeneficiary;
+  const canScanQrNow = isAdminPreview || effectivePerms.canScanQr;
+  const canSendNotifNow = isAdminPreview || effectivePerms.canSendNotifications;
+  const canLockScheduleNow = isAdminPreview || effectivePerms.canManageScheduleLock === true;
+
   const [activeTab, setActiveTab] = useState<SubAdminTab>('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [lang, setLang] = useState<'bn' | 'en'>('bn');
@@ -146,12 +173,18 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
   const [globalSearch, setGlobalSearch] = useState('');
 
-  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>('all');
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | 'pending' | 'approved' | 'rejected' | 'correction' | 'suspended'
+  >('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [showAddBeneficiary, setShowAddBeneficiary] = useState(false);
   const [previewCardUser, setPreviewCardUser] = useState<Beneficiary | null>(null);
+  const [profileDetailUser, setProfileDetailUser] = useState<Beneficiary | null>(null);
   const [rejectTarget, setRejectTarget] = useState<Beneficiary | null>(null);
   const [rejectReason, setRejectReason] = useState('');
+  const [correctionTarget, setCorrectionTarget] = useState<Beneficiary | null>(null);
+  const [correctionNote, setCorrectionNote] = useState('');
+  const [correctionSaving, setCorrectionSaving] = useState(false);
   const [selectedPreviewNid, setSelectedPreviewNid] = useState<string>('');
   const [broadcastingScheduleId, setBroadcastingScheduleId] = useState<string | null>(null);
 
@@ -162,14 +195,14 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
   const [bNid, setBNid] = useState('');
   const [bPhone, setBPhone] = useState('');
   const [bEmail, setBEmail] = useState('');
-  const [bWard, setBWard] = useState('');
+  const [bWard, setBWard] = useState(() => (!isAdminPreview && assignedWard ? assignedWard : ''));
   const [bCenter, setBCenter] = useState('');
   const [bNomineeName, setBNomineeName] = useState('');
   const [bNomineeRelation, setBNomineeRelation] = useState('');
   const [bNomineeNid, setBNomineeNid] = useState('');
   const [bNomineePhone, setBNomineePhone] = useState('');
   const [bPhotoUrl, setBPhotoUrl] = useState('');
-  const [bAutoApprove, setBAutoApprove] = useState(true);
+  const [bAutoApprove, setBAutoApprove] = useState(false);
   const [bError, setBError] = useState<string | null>(null);
   const [bSaving, setBSaving] = useState(false);
   const [photoUploadingNid, setPhotoUploadingNid] = useState<string | null>(null);
@@ -191,29 +224,85 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
   const [clearingAllNotifs, setClearingAllNotifs] = useState(false);
   const [confirmClearNotifs, setConfirmClearNotifs] = useState(false);
 
-  // History / Monthly Report Filters
+  // History / Daily & Monthly Report Filters
   const [reportMonth, setReportMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [reportDate, setReportDate] = useState('');
   const [reportWard, setReportWard] = useState('');
 
   const t = (bn: string, en: string) => (lang === 'bn' ? bn : en);
 
+  // Area-scoped lists for real Sub-Admins (2.1 / 2.2 / 2.3)
+  const areaBeneficiaries = useMemo(() => {
+    if (!scopedWard) return beneficiaries;
+    return beneficiaries.filter((b) => {
+      const w = (b.ward || '').trim();
+      return !w || w === scopedWard;
+    });
+  }, [beneficiaries, scopedWard]);
+
+  const areaSchedules = useMemo(() => {
+    if (!scopedWard) return schedules;
+    return schedules.filter((s) => {
+      const w = (s.ward || '').trim();
+      return !w || w === scopedWard;
+    });
+  }, [schedules, scopedWard]);
+
+  const areaDistributions = useMemo(() => {
+    if (!scopedWard) return distributions;
+    const areaNids = new Set(areaBeneficiaries.map((b) => b.nidNumber));
+    return distributions.filter(
+      (d) =>
+        areaNids.has(d.nidNumber) ||
+        normalizeEmail(d.confirmedByEmail) === normalizeEmail(staffEmail)
+    );
+  }, [distributions, scopedWard, areaBeneficiaries, staffEmail]);
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayDistributionsCount = useMemo(
+    () => areaDistributions.filter((d) => d.distributionDate === todayIso).length,
+    [areaDistributions, todayIso]
+  );
+  const completedSchedulesCount = useMemo(
+    () => areaSchedules.filter((s) => s.status === 'completed').length,
+    [areaSchedules]
+  );
+  const upcomingSchedulesCount = useMemo(
+    () =>
+      areaSchedules.filter(
+        (s) => s.status !== 'cancelled' && s.status !== 'completed' && s.distributionDate >= todayIso
+      ).length,
+    [areaSchedules, todayIso]
+  );
+
   const approvedUsers = useMemo(
-    () => beneficiaries.filter((b) => b.status === 'approved'),
-    [beneficiaries]
+    () => areaBeneficiaries.filter((b) => b.status === 'approved'),
+    [areaBeneficiaries]
   );
   const pendingUsers = useMemo(
-    () => beneficiaries.filter((b) => b.status === 'pending'),
-    [beneficiaries]
+    () => areaBeneficiaries.filter((b) => b.status === 'pending'),
+    [areaBeneficiaries]
+  );
+  const correctionUsersCount = useMemo(
+    () => areaBeneficiaries.filter((b) => b.correctionRequested === true).length,
+    [areaBeneficiaries]
+  );
+  const suspendedUsersCount = useMemo(
+    () => areaBeneficiaries.filter((b) => b.isSuspended === true).length,
+    [areaBeneficiaries]
   );
 
   const activePreviewBeneficiary =
     approvedUsers.find((b) => b.nidNumber === selectedPreviewNid) ||
     approvedUsers[0] ||
-    beneficiaries[0] ||
+    areaBeneficiaries[0] ||
     null;
 
   const nextSchedule =
-    schedules.find((s) => !s.isLocked) || schedules[0] || null;
+    areaSchedules.find((s) => !s.isLocked && s.status !== 'cancelled') ||
+    areaSchedules.find((s) => s.status !== 'cancelled') ||
+    areaSchedules[0] ||
+    null;
 
   const activeProducts = useMemo(
     () => products.filter((p) => p.isActive),
@@ -261,7 +350,7 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
 
   const navigateTo = (
     tab: SubAdminTab,
-    filter?: 'all' | 'pending' | 'approved' | 'rejected',
+    filter?: 'all' | 'pending' | 'approved' | 'rejected' | 'correction' | 'suspended',
     openAddForm = false
   ) => {
     if (filter) setStatusFilter(filter);
@@ -305,8 +394,14 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
   }, [beneficiaries, schedules]);
 
   const effectiveFilter = activeTab === 'requests' ? 'pending' : statusFilter;
-  const filteredBeneficiaries = beneficiaries.filter((b) => {
-    const matchesStatus = effectiveFilter === 'all' || b.status === effectiveFilter;
+  const filteredBeneficiaries = areaBeneficiaries.filter((b) => {
+    const matchesStatus =
+      effectiveFilter === 'all' ||
+      (effectiveFilter === 'correction'
+        ? b.correctionRequested === true
+        : effectiveFilter === 'suspended'
+          ? b.isSuspended === true
+          : b.status === effectiveFilter);
     const matchesWard =
       !selectedWardFilter || (b.ward || '').trim() === selectedWardFilter;
     const matchesCenter =
@@ -405,6 +500,8 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
         return;
       }
 
+      const shouldApprove = bAutoApprove && canApproveNow;
+      const effectiveWard = bWard.trim() || scopedWard;
       const payload: Record<string, unknown> = {
         cardNumber: generateCardNumber(cleanNid),
         qrToken: generateQrToken(cleanNid),
@@ -415,14 +512,14 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
         phone: bPhone.trim(),
         ownerUid: '',
         ownerEmail: cleanEmail,
-        status: bAutoApprove ? 'approved' : 'pending',
+        status: shouldApprove ? 'approved' : 'pending',
         registeredBy: isAdminPreview ? 'admin' : 'sub_admin',
-        approvedBy: bAutoApprove ? staffEmail : '',
+        approvedBy: shouldApprove ? staffEmail : '',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
-      if (bWard.trim()) {
-        payload.ward = bWard.trim().slice(0, VALIDATION_RULES.WARD_MAX);
+      if (effectiveWard) {
+        payload.ward = effectiveWard.slice(0, VALIDATION_RULES.WARD_MAX);
       }
       if (bCenter.trim()) {
         payload.center = bCenter.trim().slice(0, VALIDATION_RULES.CENTER_MAX);
@@ -492,14 +589,36 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
     }
   };
 
+  const isPermDenied = (err: unknown): boolean =>
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    String((err as { code?: unknown }).code || '') === 'permission-denied';
+
   const handleApproveBeneficiary = async (b: Beneficiary) => {
+    if (!canApproveNow) {
+      showSuccess('চূড়ান্ত অনুমোদনের অনুমতি অ্যাডমিন কর্তৃক সীমাবদ্ধ করা আছে।');
+      return;
+    }
     try {
-      await updateDoc(doc(db, 'beneficiaries', b.nidNumber), {
-        status: 'approved',
-        rejectionReason: '',
-        approvedBy: staffEmail,
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        await updateDoc(doc(db, 'beneficiaries', b.nidNumber), {
+          status: 'approved',
+          rejectionReason: '',
+          correctionRequested: false,
+          correctionNote: '',
+          approvedBy: staffEmail,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        if (!isPermDenied(err)) throw err;
+        await updateDoc(doc(db, 'beneficiaries', b.nidNumber), {
+          status: 'approved',
+          rejectionReason: '',
+          approvedBy: staffEmail,
+          updatedAt: serverTimestamp(),
+        });
+      }
 
       if (b.ownerEmail) {
         await setDoc(doc(collection(db, 'notifications')), {
@@ -514,6 +633,14 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
         });
       }
 
+      void recordAuditLog({
+        category: 'user_management',
+        action: 'আবেদন অনুমোদন',
+        details: `${b.name} (NID: ${b.nidNumber})`,
+        actorEmail: staffEmail,
+        actorRole: isAdminPreview ? 'admin' : 'sub_admin',
+        targetId: b.nidNumber,
+      });
       showSuccess(`${b.name}-এর আবেদন অনুমোদিত হয়েছে।`);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `beneficiaries/${b.nidNumber}`);
@@ -523,6 +650,10 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
   const handleRejectBeneficiary = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!rejectTarget) return;
+    if (!canRejectNow) {
+      showSuccess('আবেদন বাতিলের অনুমতি আপনার অ্যাকাউন্টে সক্রিয় নেই।');
+      return;
+    }
     const reason = rejectReason.trim() || 'NID তথ্যে অসঙ্গতি রয়েছে।';
 
     try {
@@ -546,6 +677,14 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
         });
       }
 
+      void recordAuditLog({
+        category: 'user_management',
+        action: 'আবেদন বাতিল',
+        details: `${rejectTarget.name} (NID: ${rejectTarget.nidNumber}) · কারণ: ${reason}`,
+        actorEmail: staffEmail,
+        actorRole: isAdminPreview ? 'admin' : 'sub_admin',
+        targetId: rejectTarget.nidNumber,
+      });
       showSuccess(`${rejectTarget.name}-এর আবেদন বাতিল করা হয়েছে।`);
       setRejectTarget(null);
       setRejectReason('');
@@ -558,11 +697,103 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
     }
   };
 
+  const handleRequestCorrectionSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!correctionTarget || !canRequestCorrectionNow) return;
+    const note = correctionNote.trim();
+    if (note.length < 3) return;
+    setCorrectionSaving(true);
+    try {
+      let badgeSkipped = false;
+      try {
+        await updateDoc(doc(db, 'beneficiaries', correctionTarget.nidNumber), {
+          correctionRequested: true,
+          correctionNote: note.slice(0, 300),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        if (isPermDenied(err)) {
+          badgeSkipped = true;
+        } else {
+          throw err;
+        }
+      }
+      if (correctionTarget.ownerEmail) {
+        try {
+          await setDoc(doc(collection(db, 'notifications')), {
+            type: 'correction_requested',
+            title: 'তথ্য সংশোধনের অনুরোধ',
+            message: `${correctionTarget.name} (NID: ${correctionTarget.nidNumber}), অনুগ্রহ করে আপনার তথ্য সংশোধন করুন। নির্দেশনা: ${note}`,
+            targetScope: 'user',
+            targetEmail: correctionTarget.ownerEmail,
+            targetNid: correctionTarget.nidNumber,
+            createdBy: staffEmail,
+            createdAt: serverTimestamp(),
+          });
+        } catch (err) {
+          if (isPermDenied(err)) {
+            await setDoc(doc(collection(db, 'notifications')), {
+              type: 'distribution_announcement',
+              title: 'তথ্য সংশোধনের অনুরোধ',
+              message: `${correctionTarget.name} (NID: ${correctionTarget.nidNumber}), নির্দেশনা: ${note}`,
+              targetScope: 'user',
+              targetEmail: correctionTarget.ownerEmail,
+              targetNid: correctionTarget.nidNumber,
+              createdBy: staffEmail,
+              createdAt: serverTimestamp(),
+            });
+          } else {
+            throw err;
+          }
+        }
+      }
+      void recordAuditLog({
+        category: 'user_management',
+        action: 'তথ্য সংশোধন অনুরোধ',
+        details: `${correctionTarget.name} (NID: ${correctionTarget.nidNumber}) · ${note}`,
+        actorEmail: staffEmail,
+        actorRole: isAdminPreview ? 'admin' : 'sub_admin',
+        targetId: correctionTarget.nidNumber,
+      });
+      showSuccess(
+        badgeSkipped
+          ? 'সংশোধন নোটিফিকেশন পাঠানো হয়েছে (ব্যাজ সংরক্ষণে অ্যাডমিন firestore.rules পাবলিশ করবেন)।'
+          : `${correctionTarget.name}-এর কাছে তথ্য সংশোধনের অনুরোধ পাঠানো হয়েছে।`
+      );
+      setCorrectionTarget(null);
+      setCorrectionNote('');
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.UPDATE,
+        `beneficiaries/${correctionTarget.nidNumber}`
+      );
+    } finally {
+      setCorrectionSaving(false);
+    }
+  };
+
   const handleToggleScheduleLock = async (schedule: DistributionSchedule) => {
+    if (!canLockScheduleNow) {
+      showSuccess('সময়সূচি লক/আনলক করার অনুমতি শুধুমাত্র অ্যাডমিনের কাছে সংরক্ষিত।');
+      return;
+    }
+    if (schedule.status === 'cancelled') {
+      showSuccess('বাতিলকৃত সময়সূচি পরিবর্তন করা যাবে না।');
+      return;
+    }
     try {
       await updateDoc(doc(db, 'schedules', schedule.id), {
         isLocked: !schedule.isLocked,
         updatedAt: serverTimestamp(),
+      });
+      void recordAuditLog({
+        category: 'schedule',
+        action: !schedule.isLocked ? 'সময়সূচি লক' : 'সময়সূচি আনলক',
+        details: `${schedule.title} (${schedule.distributionDate})`,
+        actorEmail: staffEmail,
+        actorRole: isAdminPreview ? 'admin' : 'sub_admin',
+        targetId: schedule.id,
       });
       showSuccess(
         !schedule.isLocked
@@ -570,7 +801,38 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
           : `"${schedule.title}" দিবসটি আনলক করা হয়েছে — এখন QR স্ক্যান করা যাবে।`
       );
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `schedules/${schedule.id}`);
+      if (isPermDenied(err)) {
+        showSuccess('সময়সূচি লক/আনলক করার অনুমতি অ্যাডমিন কর্তৃক সীমাবদ্ধ।');
+      } else {
+        handleFirestoreError(err, OperationType.UPDATE, `schedules/${schedule.id}`);
+      }
+    }
+  };
+
+  const handleMarkScheduleCompleted = async (schedule: DistributionSchedule) => {
+    if (schedule.status === 'cancelled') return;
+    try {
+      await updateDoc(doc(db, 'schedules', schedule.id), {
+        status: 'completed',
+        updatedAt: serverTimestamp(),
+      });
+      void recordAuditLog({
+        category: 'schedule',
+        action: 'বিতরণ সম্পন্ন নিশ্চিত',
+        details: `${schedule.title} (${schedule.distributionDate})`,
+        actorEmail: staffEmail,
+        actorRole: isAdminPreview ? 'admin' : 'sub_admin',
+        targetId: schedule.id,
+      });
+      showSuccess(`"${schedule.title}" বিতরণ সম্পন্ন হিসেবে নিশ্চিত করা হয়েছে।`);
+    } catch (err) {
+      if (isPermDenied(err)) {
+        showSuccess(
+          'বিতরণ সম্পন্ন স্ট্যাটাস সংরক্ষণে অ্যাডমিনের আপডেটেড firestore.rules পাবলিশ করা প্রয়োজন।'
+        );
+      } else {
+        handleFirestoreError(err, OperationType.UPDATE, `schedules/${schedule.id}`);
+      }
     }
   };
 
@@ -728,7 +990,8 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
   }, [distributions]);
 
   const filteredReportDistributions = useMemo(() => {
-    return distributions.filter((d) => {
+    return areaDistributions.filter((d) => {
+      if (reportDate && d.distributionDate !== reportDate) return false;
       const monthOk =
         reportMonth === 'all' || d.distributionDate.slice(0, 7) === reportMonth;
       if (!monthOk) return false;
@@ -736,7 +999,15 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
       const ben = beneficiaryByNid.get(d.nidNumber);
       return (ben?.ward || '').trim() === reportWard;
     });
-  }, [distributions, reportMonth, reportWard, beneficiaryByNid]);
+  }, [areaDistributions, reportDate, reportMonth, reportWard, beneficiaryByNid]);
+
+  const personalActivityLogs = useMemo(
+    () =>
+      auditLogs.filter(
+        (l) => normalizeEmail(l.actorEmail) === normalizeEmail(staffEmail)
+      ),
+    [auditLogs, staffEmail]
+  );
 
   const handleDownloadCsvReport = () => {
     const header = [
@@ -1171,10 +1442,13 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                       </div>
                       <div className="min-w-0">
                         <p className="truncate text-[10.5px] font-medium text-sky-100">
-                          {t('মোট গ্রাহক', 'Total Users')}
+                          {t('এলাকার গ্রাহক', 'Area Users')}
                         </p>
                         <p className="font-mono text-lg font-bold text-white tabular-nums leading-tight">
-                          {beneficiaries.length}
+                          {areaBeneficiaries.length}
+                        </p>
+                        <p className="truncate text-[9px] text-sky-100/80">
+                          অনুমোদিত: {approvedUsers.length} · সংশোধন: {correctionUsersCount}
                         </p>
                       </div>
                     </div>
@@ -1186,7 +1460,7 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => navigateTo('beneficiaries', 'approved')}
+                  onClick={() => navigateTo('history')}
                   className="kpi-3d-emerald text-left rounded-2xl px-3 py-1.5 transition-transform hover:-translate-y-0.5 cursor-pointer overflow-hidden"
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -1196,10 +1470,13 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                       </div>
                       <div className="min-w-0">
                         <p className="truncate text-[10.5px] font-medium text-emerald-100">
-                          {t('অনুমোদিত', 'Approved')}
+                          {t('আজকের বিতরণ / উপস্থিতি', "Today's Attendance")}
                         </p>
                         <p className="font-mono text-lg font-bold text-white tabular-nums leading-tight">
-                          {approvedUsers.length}
+                          {todayDistributionsCount}
+                        </p>
+                        <p className="truncate text-[9px] text-emerald-100/80">
+                          মোট সম্পন্ন: {areaDistributions.length} জন
                         </p>
                       </div>
                     </div>
@@ -1226,6 +1503,9 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                         <p className="font-mono text-lg font-bold text-white tabular-nums leading-tight">
                           {pendingUsers.length}
                         </p>
+                        <p className="truncate text-[9px] text-amber-100/80">
+                          {settings.adminOnlyFinalApproval ? 'চূড়ান্ত: অ্যাডমিন' : 'যাচাইযোগ্য'}
+                        </p>
                       </div>
                     </div>
                     <svg viewBox="0 0 80 30" className="hidden xl:block h-7 w-14 shrink-0" aria-hidden="true">
@@ -1236,7 +1516,7 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => navigateTo('history')}
+                  onClick={() => navigateTo('schedules')}
                   className="kpi-3d-violet text-left rounded-2xl px-3 py-1.5 transition-transform hover:-translate-y-0.5 cursor-pointer overflow-hidden"
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -1246,10 +1526,13 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                       </div>
                       <div className="min-w-0">
                         <p className="truncate text-[10.5px] font-medium text-violet-100">
-                          {t('মোট বিতরণ', 'Distribution')}
+                          {t('সম্পন্ন / আসন্ন দফা', 'Completed / Upcoming')}
                         </p>
                         <p className="font-mono text-lg font-bold text-white tabular-nums leading-tight">
-                          {distributions.length}
+                          {completedSchedulesCount} / {upcomingSchedulesCount}
+                        </p>
+                        <p className="truncate text-[9px] text-violet-100/80">
+                          মোট সময়সূচি: {areaSchedules.length}
                         </p>
                       </div>
                     </div>
@@ -1304,20 +1587,32 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                                 {u.phone}
                               </td>
                               <td className="py-1 text-right whitespace-nowrap space-x-1">
-                                <button
-                                  type="button"
-                                  onClick={() => handleApproveBeneficiary(u)}
-                                  className="btn-3d-emerald rounded px-1.5 py-0.5 text-[9px] font-semibold text-white cursor-pointer"
-                                >
-                                  এপ্রুভ
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setRejectTarget(u)}
-                                  className="rounded bg-rose-600/85 px-1.5 py-0.5 text-[9px] font-semibold text-white hover:bg-rose-500 cursor-pointer"
-                                >
-                                  বাতিল
-                                </button>
+                                {canApproveNow ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleApproveBeneficiary(u)}
+                                    className="btn-3d-emerald rounded px-1.5 py-0.5 text-[9px] font-semibold text-white cursor-pointer"
+                                  >
+                                    এপ্রুভ
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setProfileDetailUser(u)}
+                                    className="rounded border border-cyan-400/40 bg-cyan-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-cyan-200 cursor-pointer"
+                                  >
+                                    যাচাই
+                                  </button>
+                                )}
+                                {canRejectNow && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setRejectTarget(u)}
+                                    className="rounded bg-rose-600/85 px-1.5 py-0.5 text-[9px] font-semibold text-white hover:bg-rose-500 cursor-pointer"
+                                  >
+                                    বাতিল
+                                  </button>
+                                )}
                               </td>
                             </tr>
                           ))}
@@ -1450,42 +1745,57 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                         </div>
                       </div>
 
-                      {/* Lock/Unlock Toggle Strip matching reference design */}
+                      {/* Lock/Unlock Strip (Restricted by default per 2.5 unless Admin grants canManageScheduleLock) */}
                       <div className="flex items-center justify-between gap-1.5 rounded-xl border border-emerald-400/35 bg-[#07193B] px-2 py-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handleToggleScheduleLock(nextSchedule)}
-                          className="flex flex-1 items-center justify-between gap-1.5 text-left cursor-pointer min-w-0"
-                        >
-                          <span className="flex items-center gap-1 text-[10px] font-semibold truncate">
-                            {nextSchedule.isLocked ? (
-                              <>
-                                <Lock className="h-3 w-3 text-amber-300 shrink-0" />
-                                <span className="text-amber-200 truncate">দিন লক করা</span>
-                              </>
-                            ) : (
-                              <>
-                                <Unlock className="h-3 w-3 text-emerald-300 shrink-0" />
-                                <span className="text-emerald-200 truncate">দিন আনলক</span>
-                              </>
-                            )}
-                          </span>
-                          <span
-                            className={`inline-flex h-4 w-7 items-center rounded-full p-0.5 transition-colors shrink-0 ${
-                              nextSchedule.isLocked ? 'bg-slate-600 justify-start' : 'bg-emerald-500 justify-end'
-                            }`}
+                        {canLockScheduleNow ? (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleScheduleLock(nextSchedule)}
+                            className="flex flex-1 items-center justify-between gap-1.5 text-left cursor-pointer min-w-0"
                           >
-                            <span className="h-3 w-3 rounded-full bg-white shadow" />
+                            <span className="flex items-center gap-1 text-[10px] font-semibold truncate">
+                              {nextSchedule.isLocked ? (
+                                <>
+                                  <Lock className="h-3 w-3 text-amber-300 shrink-0" />
+                                  <span className="text-amber-200 truncate">দিন লক করা</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Unlock className="h-3 w-3 text-emerald-300 shrink-0" />
+                                  <span className="text-emerald-200 truncate">দিন আনলক</span>
+                                </>
+                              )}
+                            </span>
+                            <span
+                              className={`inline-flex h-4 w-7 items-center rounded-full p-0.5 transition-colors shrink-0 ${
+                                nextSchedule.isLocked ? 'bg-slate-600 justify-start' : 'bg-emerald-500 justify-end'
+                              }`}
+                            >
+                              <span className="h-3 w-3 rounded-full bg-white shadow" />
+                            </span>
+                          </button>
+                        ) : (
+                          <span className="flex flex-1 items-center gap-1 text-[9.5px] font-semibold text-amber-200 truncate">
+                            {nextSchedule.isLocked ? (
+                              <Lock className="h-3 w-3 text-amber-300 shrink-0" />
+                            ) : (
+                              <Unlock className="h-3 w-3 text-emerald-300 shrink-0" />
+                            )}
+                            <span className="truncate">
+                              {nextSchedule.isLocked ? 'লক (অ্যাডমিন নিয়ন্ত্রিত)' : 'আনলক (স্ক্যান চালু)'}
+                            </span>
                           </span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={broadcastingScheduleId === nextSchedule.id}
-                          onClick={() => handleBroadcastScheduleNotification(nextSchedule)}
-                          className="btn-3d-blue rounded-lg px-2 py-1 text-[10px] font-semibold text-white shrink-0 whitespace-nowrap cursor-pointer"
-                        >
-                          {broadcastingScheduleId === nextSchedule.id ? '...' : 'নোটিস'}
-                        </button>
+                        )}
+                        {canSendNotifNow && (
+                          <button
+                            type="button"
+                            disabled={broadcastingScheduleId === nextSchedule.id}
+                            onClick={() => handleBroadcastScheduleNotification(nextSchedule)}
+                            className="btn-3d-blue rounded-lg px-2 py-1 text-[10px] font-semibold text-white shrink-0 whitespace-nowrap cursor-pointer"
+                          >
+                            {broadcastingScheduleId === nextSchedule.id ? '...' : 'নোটিস'}
+                          </button>
+                        )}
                       </div>
                     </div>
                   ) : (
@@ -1763,35 +2073,56 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
           {/* ========================================================== */}
           {/* QR SCANNER TAB                                             */}
           {/* ========================================================== */}
-          {activeTab === 'scanner' && (
-            <QrScannerPanel
-              schedules={schedules}
-              beneficiaries={beneficiaries}
-              distributions={distributions}
-              products={products}
-              smsGatewayEnabled={settings.smsGatewayEnabled}
-              smsProviderName={settings.smsProviderName}
-              staffEmail={staffEmail}
-              staffUid={staffUid}
-              theme="dark"
-            />
-          )}
+          {activeTab === 'scanner' &&
+            (canScanQrNow ? (
+              <QrScannerPanel
+                schedules={areaSchedules}
+                beneficiaries={beneficiaries}
+                distributions={distributions}
+                products={products}
+                smsGatewayEnabled={settings.smsGatewayEnabled}
+                smsProviderName={settings.smsProviderName}
+                staffEmail={staffEmail}
+                staffUid={staffUid}
+                actorRole={isAdminPreview ? 'admin' : 'sub_admin'}
+                restrictedWard={scopedWard || undefined}
+                theme="dark"
+              />
+            ) : (
+              <div className="glass-card-3d rounded-2xl p-8 text-center space-y-2">
+                <Lock className="mx-auto h-8 w-8 text-amber-300" />
+                <h3 className="text-base font-bold text-white">QR স্ক্যানের অনুমতি সীমাবদ্ধ</h3>
+                <p className="text-xs text-slate-300">
+                  অ্যাডমিন আপনার অ্যাকাউন্টের জন্য QR স্ক্যান ও বিতরণ কনফার্ম পারমিশন সাময়িকভাবে বন্ধ রেখেছেন।
+                </p>
+              </div>
+            ))}
 
           {/* ========================================================== */}
           {/* WAITING LIST & BENEFICIARIES TAB                           */}
           {/* ========================================================== */}
           {(activeTab === 'requests' || activeTab === 'beneficiaries') && (
             <div className="space-y-4">
+              {settings.adminOnlyFinalApproval && !isAdminPreview && (
+                <div className="flex items-center gap-2 rounded-xl border border-amber-400/40 bg-amber-500/15 px-3.5 py-2 text-xs text-amber-100">
+                  <AlertCircle className="h-4 w-4 text-amber-300 shrink-0" />
+                  <span>
+                    <strong>চূড়ান্ত অনুমোদন অ্যাডমিনের কাছে সংরক্ষিত:</strong> আপনি তথ্য যাচাই ও সংশোধন অনুরোধ পাঠাতে পারবেন; চূড়ান্ত অনুমোদন অ্যাডমিন দেবেন।
+                  </span>
+                </div>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="glass-card-3d flex flex-wrap items-center gap-1 rounded-xl p-1">
                   {[
-                    { id: 'all' as const, label: `সব (${beneficiaries.length})` },
+                    { id: 'all' as const, label: `সব (${areaBeneficiaries.length})` },
                     { id: 'pending' as const, label: `ওয়েটিং লিস্ট (${pendingUsers.length})` },
                     { id: 'approved' as const, label: `অনুমোদিত (${approvedUsers.length})` },
                     {
                       id: 'rejected' as const,
-                      label: `বাতিল (${beneficiaries.filter((b) => b.status === 'rejected').length})`,
+                      label: `বাতিল (${areaBeneficiaries.filter((b) => b.status === 'rejected').length})`,
                     },
+                    { id: 'correction' as const, label: `সংশোধন (${correctionUsersCount})` },
+                    { id: 'suspended' as const, label: `স্থগিত (${suspendedUsersCount})` },
                   ].map((f) => (
                     <button
                       key={f.id}
@@ -2029,15 +2360,21 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
-                    <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={bAutoApprove}
-                        onChange={(e) => setBAutoApprove(e.target.checked)}
-                        className="h-4 w-4 rounded border-slate-600 bg-slate-800 text-emerald-500"
-                      />
-                      <span>সরাসরি অনুমোদিত (Approved) হিসেবে নিবন্ধন করুন</span>
-                    </label>
+                    {canApproveNow ? (
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={bAutoApprove}
+                          onChange={(e) => setBAutoApprove(e.target.checked)}
+                          className="h-4 w-4 rounded border-slate-600 bg-slate-800 text-emerald-500"
+                        />
+                        <span>সরাসরি অনুমোদিত (Approved) হিসেবে নিবন্ধন করুন</span>
+                      </label>
+                    ) : (
+                      <span className="text-[11px] text-amber-200">
+                        নতুন নিবন্ধন অ্যাডমিনের চূড়ান্ত অনুমোদনের জন্য ওয়েটিং লিস্টে যাবে।
+                      </span>
+                    )}
 
                     <button
                       type="submit"
@@ -2137,6 +2474,18 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                                     OTP ভেরিফাইড
                                   </span>
                                 )}
+                                {b.isSuspended && (
+                                  <span className="inline-flex items-center gap-1 rounded-md border border-rose-400/50 bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200">
+                                    <Ban className="h-3 w-3" />
+                                    স্থগিত
+                                  </span>
+                                )}
+                                {b.correctionRequested && (
+                                  <span className="inline-flex items-center gap-1 rounded-md border border-amber-400/50 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
+                                    <AlertCircle className="h-3 w-3" />
+                                    সংশোধন অনুরোধ
+                                  </span>
+                                )}
                               </div>
                               <p className="text-xs text-slate-300">
                                 পিতা: {b.fatherName} · মাতা: {b.motherName}
@@ -2164,70 +2513,97 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                               {b.status === 'rejected' && b.rejectionReason && (
                                 <p className="text-xs text-red-400">কারণ: {b.rejectionReason}</p>
                               )}
+                              {b.correctionRequested && b.correctionNote && (
+                                <p className="text-xs text-amber-300">
+                                  সংশোধন নির্দেশনা: {b.correctionNote}
+                                </p>
+                              )}
+                              {b.isSuspended && b.suspensionReason && (
+                                <p className="text-xs text-rose-300">
+                                  স্থগিতের কারণ: {b.suspensionReason}
+                                </p>
+                              )}
                             </div>
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2 pl-0 sm:pl-15">
-                            <label className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-cyan-400/40 bg-[#0A1D4A] px-3 py-1.5 text-xs font-semibold text-cyan-100 hover:bg-cyan-500/20 cursor-pointer">
-                              <Camera className="h-3.5 w-3.5 text-cyan-300" />
-                              <span>
-                                {photoUploadingNid === b.nidNumber
-                                  ? 'আপলোড...'
-                                  : b.photoUrl
-                                    ? 'ছবি বদলান'
-                                    : 'ছবি দিন'}
-                              </span>
-                              <input
-                                type="file"
-                                accept="image/*"
-                                className="sr-only"
-                                onChange={(e) => handleUpdateBeneficiaryPhoto(b, e)}
-                              />
-                            </label>
-
                             <button
                               type="button"
-                              onClick={() => setEditIdTarget(b)}
-                              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-400/45 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-100 hover:bg-amber-500/25 cursor-pointer"
+                              onClick={() => setProfileDetailUser(b)}
+                              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-violet-400/40 bg-violet-500/15 px-3 py-1.5 text-xs font-semibold text-violet-100 hover:bg-violet-500/25 cursor-pointer"
                             >
-                              <Edit3 className="h-3.5 w-3.5 text-amber-300" />
-                              <span>আইডি এডিট</span>
+                              <Eye className="h-3.5 w-3.5 text-violet-300" />
+                              <span>প্রোফাইল ও ইতিহাস</span>
                             </button>
 
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditLocationTarget(b);
-                                setEditWard(b.ward || '');
-                                setEditCenter(b.center || '');
-                              }}
-                              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-sky-400/40 bg-[#081A42] px-3 py-1.5 text-xs font-semibold text-sky-100 hover:bg-sky-500/20 cursor-pointer"
-                            >
-                              <MapPin className="h-3.5 w-3.5 text-sky-300" />
-                              <span>ওয়ার্ড/কেন্দ্র</span>
-                            </button>
-
-                            {b.status === 'pending' && (
+                            {canEditBeneficiaryNow && (
                               <>
+                                <label className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-cyan-400/40 bg-[#0A1D4A] px-3 py-1.5 text-xs font-semibold text-cyan-100 hover:bg-cyan-500/20 cursor-pointer">
+                                  <Camera className="h-3.5 w-3.5 text-cyan-300" />
+                                  <span>
+                                    {photoUploadingNid === b.nidNumber
+                                      ? 'আপলোড...'
+                                      : b.photoUrl
+                                        ? 'ছবি বদলান'
+                                        : 'ছবি দিন'}
+                                  </span>
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    className="sr-only"
+                                    onChange={(e) => handleUpdateBeneficiaryPhoto(b, e)}
+                                  />
+                                </label>
+
                                 <button
                                   type="button"
-                                  onClick={() => handleApproveBeneficiary(b)}
-                                  className="btn-3d-emerald inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                                  onClick={() => setEditIdTarget(b)}
+                                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-400/45 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-100 hover:bg-amber-500/25 cursor-pointer"
                                 >
-                                  <Check className="h-3.5 w-3.5" />
-                                  <span>এপ্রুভ</span>
+                                  <Edit3 className="h-3.5 w-3.5 text-amber-300" />
+                                  <span>আইডি এডিট</span>
                                 </button>
+
                                 <button
                                   type="button"
-                                  onClick={() => setRejectTarget(b)}
-                                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/15 px-3.5 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/25 cursor-pointer"
+                                  onClick={() => {
+                                    setEditLocationTarget(b);
+                                    setEditWard(b.ward || '');
+                                    setEditCenter(b.center || '');
+                                  }}
+                                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-sky-400/40 bg-[#081A42] px-3 py-1.5 text-xs font-semibold text-sky-100 hover:bg-sky-500/20 cursor-pointer"
                                 >
-                                  <X className="h-3.5 w-3.5" />
-                                  <span>রিজেক্ট</span>
+                                  <MapPin className="h-3.5 w-3.5 text-sky-300" />
+                                  <span>ওয়ার্ড/কেন্দ্র</span>
                                 </button>
                               </>
                             )}
-                            {b.status === 'rejected' && (
+
+                            {b.status === 'pending' && (
+                              <>
+                                {canApproveNow && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleApproveBeneficiary(b)}
+                                    className="btn-3d-emerald inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                                  >
+                                    <Check className="h-3.5 w-3.5" />
+                                    <span>এপ্রুভ</span>
+                                  </button>
+                                )}
+                                {canRejectNow && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setRejectTarget(b)}
+                                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/15 px-3.5 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/25 cursor-pointer"
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                    <span>রিজেক্ট</span>
+                                  </button>
+                                )}
+                              </>
+                            )}
+                            {b.status === 'rejected' && canApproveNow && (
                               <button
                                 type="button"
                                 onClick={() => handleApproveBeneficiary(b)}
@@ -2235,6 +2611,19 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                               >
                                 <UserCheck className="h-3.5 w-3.5" />
                                 <span>পুনরায় অনুমোদন</span>
+                              </button>
+                            )}
+                            {canRequestCorrectionNow && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCorrectionTarget(b);
+                                  setCorrectionNote(b.correctionNote || '');
+                                }}
+                                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-400/45 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 cursor-pointer"
+                              >
+                                <AlertCircle className="h-3.5 w-3.5" />
+                                <span>সংশোধন অনুরোধ</span>
                               </button>
                             )}
                             {b.status === 'approved' && (
@@ -2363,16 +2752,19 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
           {activeTab === 'schedules' && (
             <div className="space-y-4">
               <div className="glass-card-3d rounded-2xl p-4 text-xs text-slate-200">
-                <strong className="text-white">দিন লক / আনলক সুরক্ষা:</strong> যে দিনটিতে পণ্য বিতরণ চলবে শুধুমাত্র সেই দিনটি <strong>আনলক</strong> রাখুন এবং বাকি দিনগুলো <strong>লক</strong> রাখুন যাতে কোনো গ্রাহকের কার্ড ভুলক্রমে অন্য কোনো দিনে স্ক্যান না হয়।
+                <strong className="text-white">বিতরণ সময়সূচি ও সুরক্ষা নীতি (২.৫):</strong> সময়সূচি তৈরি, বাতিল ও পণ্যের মূল্য পরিবর্তন শুধুমাত্র অ্যাডমিন করতে পারবেন।{' '}
+                {canLockScheduleNow
+                  ? 'আপনাকে দিন লক/আনলকের বিশেষ অনুমতি দেওয়া হয়েছে।'
+                  : 'দিন লক/আনলক নিয়ন্ত্রণ ডিফল্টভাবে অ্যাডমিনের কাছে সংরক্ষিত রয়েছে।'}
               </div>
 
-              {schedules.length === 0 ? (
+              {areaSchedules.length === 0 ? (
                 <div className="glass-card-3d rounded-2xl p-8 text-center text-sm text-slate-400">
-                  অ্যাডমিন প্যানেল থেকে বিতরণ দিবস তৈরি হলে এখানে দেখাবে।
+                  আপনার নির্ধারিত এলাকার জন্য অ্যাডমিন সময়সূচি তৈরি করলে এখানে দেখাবে।
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                  {schedules.map((sch) => {
+                  {areaSchedules.map((sch) => {
                     const deliveredCount = distributions.filter(
                       (d) => d.scheduleId === sch.id
                     ).length;
@@ -2381,7 +2773,19 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                       <div key={sch.id} className="glass-card-3d rounded-2xl p-5 space-y-3">
                         <div className="flex items-start justify-between gap-3">
                           <div>
-                            <h4 className="text-base font-bold text-white">{sch.title}</h4>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h4 className="text-base font-bold text-white">{sch.title}</h4>
+                              {sch.status === 'cancelled' && (
+                                <span className="rounded-md border border-rose-400/50 bg-rose-500/20 px-2 py-0.5 text-[10px] font-bold text-rose-200">
+                                  বাতিলকৃত
+                                </span>
+                              )}
+                              {sch.status === 'completed' && (
+                                <span className="rounded-md border border-emerald-400/50 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-200">
+                                  বিতরণ সম্পন্ন
+                                </span>
+                              )}
+                            </div>
                             <p className="mt-0.5 text-xs text-cyan-200/80">
                               {sch.distributionDate} · {sch.dayName} · {sch.timeRange}
                             </p>
@@ -2395,6 +2799,11 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                                   : sch.location}
                               </span>
                             </p>
+                            {sch.status === 'cancelled' && sch.cancellationReason && (
+                              <p className="mt-1 text-xs text-rose-300">
+                                কারণ: {sch.cancellationReason}
+                              </p>
+                            )}
                           </div>
                           <div className="text-right">
                             <p className="font-mono text-base font-bold text-emerald-400 tabular-nums">
@@ -2411,7 +2820,8 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                             {sch.items.map((i) => (
                               <div key={i.productId} className="flex justify-between">
                                 <span>
-                                  {i.name} ({i.unit})
+                                  {i.name} ({i.unit}
+                                  {i.quantity && i.quantity !== 1 ? ` × ${i.quantity}` : ''})
                                 </span>
                                 <span className="font-mono tabular-nums">{formatCurrency(i.price)}</span>
                               </div>
@@ -2420,34 +2830,64 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                         )}
 
                         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3">
-                          <button
-                            type="button"
-                            onClick={() => handleToggleScheduleLock(sch)}
-                            className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold cursor-pointer ${
-                              sch.isLocked
-                                ? 'border border-amber-400/45 bg-amber-500/20 text-amber-200'
-                                : 'border border-emerald-400/45 bg-emerald-500/20 text-emerald-200'
-                            }`}
-                          >
-                            {sch.isLocked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
-                            <span>{sch.isLocked ? 'লক করা (আনলক করুন)' : 'আনলক (লক করুন)'}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={broadcastingScheduleId === sch.id}
-                            onClick={() => handleBroadcastScheduleNotification(sch)}
-                            className="btn-3d-blue inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-white cursor-pointer"
-                          >
-                            <BellRing className="h-3.5 w-3.5" />
-                            <span>
-                              {broadcastingScheduleId === sch.id
-                                ? 'পাঠানো হচ্ছে...'
-                                : sch.notificationSent
-                                  ? 'পুনরায় নোটিস পাঠান'
-                                  : 'নোটিফিকেশন পাঠান'}
+                          {canLockScheduleNow ? (
+                            <button
+                              type="button"
+                              disabled={sch.status === 'cancelled'}
+                              onClick={() => handleToggleScheduleLock(sch)}
+                              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                                sch.isLocked
+                                  ? 'border border-amber-400/45 bg-amber-500/20 text-amber-200'
+                                  : 'border border-emerald-400/45 bg-emerald-500/20 text-emerald-200'
+                              }`}
+                            >
+                              {sch.isLocked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+                              <span>{sch.isLocked ? 'লক করা (আনলক করুন)' : 'আনলক (লক করুন)'}</span>
+                            </button>
+                          ) : (
+                            <span className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-[#081538] px-3 py-2 text-[11px] font-semibold text-amber-200">
+                              {sch.isLocked ? (
+                                <Lock className="h-3.5 w-3.5 text-amber-300" />
+                              ) : (
+                                <Unlock className="h-3.5 w-3.5 text-emerald-300" />
+                              )}
+                              <span>
+                                {sch.isLocked
+                                  ? 'লক নিয়ন্ত্রণ অ্যাডমিন-সীমাবদ্ধ'
+                                  : 'আনলক (QR স্ক্যান চালু)'}
+                              </span>
                             </span>
-                          </button>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            {sch.status !== 'cancelled' && sch.status !== 'completed' && (
+                              <button
+                                type="button"
+                                onClick={() => handleMarkScheduleCompleted(sch)}
+                                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-400/45 bg-emerald-500/15 px-3 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 cursor-pointer"
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                <span>বিতরণ সম্পন্ন</span>
+                              </button>
+                            )}
+                            {canSendNotifNow && sch.status !== 'cancelled' && (
+                              <button
+                                type="button"
+                                disabled={broadcastingScheduleId === sch.id}
+                                onClick={() => handleBroadcastScheduleNotification(sch)}
+                                className="btn-3d-blue inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-white cursor-pointer"
+                              >
+                                <BellRing className="h-3.5 w-3.5" />
+                                <span>
+                                  {broadcastingScheduleId === sch.id
+                                    ? 'পাঠানো হচ্ছে...'
+                                    : sch.notificationSent
+                                      ? 'পুনরায় নোটিস পাঠান'
+                                      : 'নোটিফিকেশন পাঠান'}
+                                </span>
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
                     );
@@ -2479,7 +2919,15 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                         className="flex flex-col gap-2 rounded-xl border border-cyan-400/25 bg-[#081538]/90 p-3.5"
                       >
                         <div className="flex items-center gap-3">
-                          <Product3DPackIllustration name={p.name} index={idx} />
+                          {p.imageUrl ? (
+                            <img
+                              src={p.imageUrl}
+                              alt={p.name}
+                              className="h-12 w-12 rounded-xl object-cover border border-cyan-400/40 shrink-0"
+                            />
+                          ) : (
+                            <Product3DPackIllustration name={p.name} index={idx} />
+                          )}
                           <div className="min-w-0 flex-1">
                             <p className="truncate text-sm font-bold text-white">{p.name}</p>
                             <p className="text-xs text-slate-300">পরিমাণ: {p.unit}</p>
@@ -2548,6 +2996,22 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="date"
+                    value={reportDate}
+                    onChange={(e) => setReportDate(e.target.value)}
+                    aria-label="দৈনিক তারিখ ফিল্টার"
+                    className="h-10 rounded-xl border border-cyan-400/30 bg-[#08163A] px-3 font-mono text-xs text-white"
+                  />
+                  {reportDate && (
+                    <button
+                      type="button"
+                      onClick={() => setReportDate('')}
+                      className="h-10 rounded-xl border border-slate-600 px-2.5 text-xs text-slate-300 hover:bg-white/5 cursor-pointer"
+                    >
+                      তারিখ মুছুন
+                    </button>
+                  )}
                   <select
                     value={reportMonth}
                     onChange={(e) => setReportMonth(e.target.value)}
@@ -2606,6 +3070,36 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                   </p>
                 </div>
 
+                {/* Attendance & Verification Summary Cards (2.6) */}
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div className="glass-card-cyan rounded-2xl p-3">
+                    <p className="text-[11px] text-cyan-200">ফিল্টারকৃত উপস্থিতি</p>
+                    <p className="mt-1 font-mono text-lg font-bold text-white tabular-nums">
+                      {filteredReportDistributions.length}
+                    </p>
+                  </div>
+                  <div className="glass-card-emerald rounded-2xl p-3">
+                    <p className="text-[11px] text-emerald-200">সরাসরি গ্রাহক সংগ্রহ</p>
+                    <p className="mt-1 font-mono text-lg font-bold text-white tabular-nums">
+                      {filteredReportDistributions.filter((d) => d.collectedBy !== 'nominee').length}
+                    </p>
+                  </div>
+                  <div className="glass-card-3d rounded-2xl p-3">
+                    <p className="text-[11px] text-amber-200">প্রতিনিধি (Nominee)</p>
+                    <p className="mt-1 font-mono text-lg font-bold text-white tabular-nums">
+                      {filteredReportDistributions.filter((d) => d.collectedBy === 'nominee').length}
+                    </p>
+                  </div>
+                  <div className="glass-card-violet rounded-2xl p-3">
+                    <p className="text-[11px] text-violet-200">মোট বিক্রয় মূল্য</p>
+                    <p className="mt-1 font-mono text-lg font-bold text-emerald-300 tabular-nums">
+                      {formatCurrency(
+                        filteredReportDistributions.reduce((s, d) => s + (d.totalPrice || 0), 0)
+                      )}
+                    </p>
+                  </div>
+                </div>
+
                 <div className="glass-card-3d overflow-hidden rounded-2xl divide-y divide-slate-800/80 print:border print:border-slate-300 print:bg-white print:text-slate-900 print:divide-slate-200">
                   {filteredReportDistributions.length === 0 ? (
                     <div className="p-8 text-center text-sm text-slate-400">
@@ -2648,6 +3142,42 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                   )}
                 </div>
               </div>
+
+              {/* Personal Activity History (2.6) */}
+              <div className="glass-card-3d rounded-2xl overflow-hidden">
+                <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3">
+                  <h3 className="flex items-center gap-2 text-sm font-bold text-white">
+                    <History className="h-4 w-4 text-cyan-300" />
+                    <span>আমার ব্যক্তিগত কার্যক্রম ইতিহাস</span>
+                  </h3>
+                  <span className="font-mono text-xs text-slate-400">
+                    {personalActivityLogs.length} এন্ট্রি
+                  </span>
+                </div>
+                {personalActivityLogs.length === 0 ? (
+                  <p className="p-5 text-center text-xs text-slate-400">
+                    এখনো কোনো ব্যক্তিগত কার্যক্রম লগ তৈরি হয়নি।
+                  </p>
+                ) : (
+                  <div className="divide-y divide-slate-800/80 max-h-64 overflow-y-auto">
+                    {personalActivityLogs.slice(0, 30).map((log) => (
+                      <div key={log.id} className="flex items-start justify-between gap-3 px-5 py-2.5 text-xs">
+                        <div className="min-w-0">
+                          <p className="font-semibold text-white">{log.action}</p>
+                          <p className="text-[11px] text-slate-300 break-words">{log.details}</p>
+                        </div>
+                        <span className="font-mono text-[10px] text-slate-400 shrink-0 tabular-nums">
+                          {log.createdAt
+                            ? formatTimestamp(log.createdAt)
+                            : log.createdAtIso
+                              ? log.createdAtIso.slice(0, 16).replace('T', ' ')
+                              : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -2657,55 +3187,62 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
           {activeTab === 'notifications' && (
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
               <div className="lg:col-span-5 space-y-4">
-                <form
-                  onSubmit={handleSendCustomNotification}
-                  className="glass-card-3d rounded-2xl p-5 space-y-4"
-                >
-                  <h3 className="text-base font-bold text-white">
-                    সকল গ্রাহককে নোটিফিকেশন পাঠান
-                  </h3>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300">শিরোনাম</label>
-                    <input
-                      type="text"
-                      required
-                      value={customNotifTitle}
-                      onChange={(e) => setCustomNotifTitle(e.target.value)}
-                      placeholder="যেমন: আজকের পণ্য বিতরণ শুরু"
-                      className={`mt-1 ${darkInput}`}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300">বিস্তারিত বার্তা</label>
-                    <textarea
-                      required
-                      rows={4}
-                      value={customNotifMsg}
-                      onChange={(e) => setCustomNotifMsg(e.target.value)}
-                      placeholder="দিন, তারিখ, স্থান, পণ্য ও মূল্যের বিস্তারিত লিখুন..."
-                      className="mt-1 w-full rounded-xl border border-cyan-400/30 bg-[#06122E]/95 p-3 text-sm text-white placeholder:text-slate-400 focus:border-cyan-300 focus:outline-none"
-                    />
-                  </div>
-                  {settings.smsGatewayEnabled && (
-                    <label className="flex items-center gap-2 rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-100 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={sendSmsOnNotif}
-                        onChange={(e) => setSendSmsOnNotif(e.target.checked)}
-                        className="h-4 w-4 rounded border-slate-600 bg-slate-800 text-emerald-500"
-                      />
-                      <span>অনুমোদিত গ্রাহকদের মোবাইলে SMS গেটওয়ে দিয়েও পাঠান</span>
-                    </label>
-                  )}
-                  <button
-                    type="submit"
-                    disabled={customNotifSaving}
-                    className="btn-3d-emerald inline-flex w-full min-h-[42px] items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold text-white cursor-pointer"
+                {canSendNotifNow ? (
+                  <form
+                    onSubmit={handleSendCustomNotification}
+                    className="glass-card-3d rounded-2xl p-5 space-y-4"
                   >
-                    <Send className="h-4 w-4" />
-                    <span>{customNotifSaving ? 'পাঠানো হচ্ছে...' : 'নোটিফিকেশন পাঠান'}</span>
-                  </button>
-                </form>
+                    <h3 className="text-base font-bold text-white">
+                      সকল গ্রাহককে নোটিফিকেশন পাঠান
+                    </h3>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300">শিরোনাম</label>
+                      <input
+                        type="text"
+                        required
+                        value={customNotifTitle}
+                        onChange={(e) => setCustomNotifTitle(e.target.value)}
+                        placeholder="যেমন: আজকের পণ্য বিতরণ শুরু"
+                        className={`mt-1 ${darkInput}`}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300">বিস্তারিত বার্তা</label>
+                      <textarea
+                        required
+                        rows={4}
+                        value={customNotifMsg}
+                        onChange={(e) => setCustomNotifMsg(e.target.value)}
+                        placeholder="দিন, তারিখ, স্থান, পণ্য ও মূল্যের বিস্তারিত লিখুন..."
+                        className="mt-1 w-full rounded-xl border border-cyan-400/30 bg-[#06122E]/95 p-3 text-sm text-white placeholder:text-slate-400 focus:border-cyan-300 focus:outline-none"
+                      />
+                    </div>
+                    {settings.smsGatewayEnabled && (
+                      <label className="flex items-center gap-2 rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-100 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={sendSmsOnNotif}
+                          onChange={(e) => setSendSmsOnNotif(e.target.checked)}
+                          className="h-4 w-4 rounded border-slate-600 bg-slate-800 text-emerald-500"
+                        />
+                        <span>অনুমোদিত গ্রাহকদের মোবাইলে SMS গেটওয়ে দিয়েও পাঠান</span>
+                      </label>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={customNotifSaving}
+                      className="btn-3d-emerald inline-flex w-full min-h-[42px] items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold text-white cursor-pointer"
+                    >
+                      <Send className="h-4 w-4" />
+                      <span>{customNotifSaving ? 'পাঠানো হচ্ছে...' : 'নোটিফিকেশন পাঠান'}</span>
+                    </button>
+                  </form>
+                ) : (
+                  <div className="glass-card-3d rounded-2xl p-5 text-xs text-amber-200 flex items-center gap-2.5">
+                    <Lock className="h-4 w-4 shrink-0" />
+                    <span>নোটিফিকেশন পাঠানোর অনুমতি অ্যাডমিন কর্তৃক সীমাবদ্ধ করা আছে।</span>
+                  </div>
+                )}
 
                 <div className="glass-card-3d rounded-2xl p-4 space-y-2">
                   <div className="flex items-center justify-between">
@@ -3028,6 +3565,182 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
               </div>
             </div>
             <DigitalIdCard beneficiary={previewCardUser} settings={settings} />
+          </div>
+        </div>
+      )}
+
+      {/* Request Information Correction Modal (2.2) */}
+      {correctionTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleRequestCorrectionSubmit}
+            className="glass-card-3d w-full max-w-md rounded-2xl p-6 space-y-4 shadow-2xl"
+          >
+            <h3 className="text-base font-bold text-white">তথ্য সংশোধনের অনুরোধ পাঠান</h3>
+            <p className="text-xs text-slate-300">
+              গ্রাহক: {correctionTarget.name} (NID: {correctionTarget.nidNumber})
+            </p>
+            <textarea
+              required
+              minLength={3}
+              maxLength={300}
+              rows={3}
+              value={correctionNote}
+              onChange={(e) => setCorrectionNote(e.target.value)}
+              placeholder="কোন তথ্যটি সংশোধন করতে হবে তা স্পষ্টভাবে লিখুন..."
+              className="w-full rounded-xl border border-amber-400/35 bg-[#06122E] p-3 text-sm text-white focus:border-amber-300 focus:outline-none"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setCorrectionTarget(null);
+                  setCorrectionNote('');
+                }}
+                className="min-h-[40px] rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="submit"
+                disabled={correctionSaving}
+                className="min-h-[40px] rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-500 cursor-pointer disabled:opacity-60"
+              >
+                {correctionSaving ? 'পাঠানো হচ্ছে...' : 'অনুরোধ পাঠান'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* User Profile & Distribution History Modal (2.3) */}
+      {profileDetailUser && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="glass-card-3d w-full max-w-lg rounded-2xl p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-3 min-w-0">
+                {profileDetailUser.photoUrl ? (
+                  <img
+                    src={profileDetailUser.photoUrl}
+                    alt={profileDetailUser.name}
+                    className="h-14 w-14 rounded-full object-cover border-2 border-cyan-300 shrink-0"
+                  />
+                ) : (
+                  <div className="flex h-14 w-14 items-center justify-center rounded-full border border-cyan-400/40 bg-[#081942] text-cyan-300 shrink-0">
+                    <UserRound className="h-7 w-7" />
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <h3 className="truncate text-base font-bold text-white">
+                    {profileDetailUser.name}
+                  </h3>
+                  <p className="font-mono text-xs text-cyan-200">
+                    কার্ড: {profileDetailUser.cardNumber}
+                  </p>
+                  <div className="mt-1 flex flex-wrap gap-1.5 text-[10px]">
+                    <span
+                      className={`rounded-md px-1.5 py-0.5 font-semibold border ${
+                        profileDetailUser.status === 'approved'
+                          ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
+                          : profileDetailUser.status === 'pending'
+                            ? 'border-amber-400/40 bg-amber-500/15 text-amber-300'
+                            : 'border-rose-400/40 bg-rose-500/15 text-rose-300'
+                      }`}
+                    >
+                      {profileDetailUser.status === 'approved'
+                        ? 'অনুমোদিত'
+                        : profileDetailUser.status === 'pending'
+                          ? 'অপেক্ষমাণ'
+                          : 'বাতিল'}
+                    </span>
+                    {profileDetailUser.isSuspended && (
+                      <span className="rounded-md border border-rose-400/50 bg-rose-500/20 px-1.5 py-0.5 font-semibold text-rose-200">
+                        স্থগিত
+                      </span>
+                    )}
+                    {profileDetailUser.correctionRequested && (
+                      <span className="rounded-md border border-amber-400/50 bg-amber-500/20 px-1.5 py-0.5 font-semibold text-amber-200">
+                        সংশোধন অনুরোধ
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setProfileDetailUser(null)}
+                className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700 cursor-pointer shrink-0"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 rounded-xl border border-cyan-400/20 bg-[#06122E] p-3.5 text-xs text-slate-200">
+              <p>পিতা: <strong className="text-white">{profileDetailUser.fatherName}</strong></p>
+              <p>মাতা: <strong className="text-white">{profileDetailUser.motherName}</strong></p>
+              <p className="font-mono">NID: <strong className="text-white">{profileDetailUser.nidNumber}</strong></p>
+              <p className="font-mono">ফোন: <strong className="text-white">{profileDetailUser.phone}</strong></p>
+              <p>ওয়ার্ড: <strong className="text-cyan-200">{profileDetailUser.ward || 'নির্ধারিত নয়'}</strong></p>
+              <p>কেন্দ্র: <strong className="text-cyan-200">{profileDetailUser.center || 'নির্ধারিত নয়'}</strong></p>
+              {profileDetailUser.ownerEmail && (
+                <p className="sm:col-span-2 truncate">ইমেইল: <span className="font-mono text-slate-300">{profileDetailUser.ownerEmail}</span></p>
+              )}
+              {profileDetailUser.nomineeName && (
+                <p className="sm:col-span-2 text-emerald-200">
+                  প্রতিনিধি: {profileDetailUser.nomineeName}
+                  {profileDetailUser.nomineeRelation ? ` (${profileDetailUser.nomineeRelation})` : ''}
+                  {profileDetailUser.nomineeNid ? ` · NID: ${profileDetailUser.nomineeNid}` : ''}
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              {(() => {
+                const userDists = distributions.filter(
+                  (d) => d.nidNumber === profileDetailUser.nidNumber
+                );
+                return (
+                  <>
+                    <div className="flex items-center justify-between text-xs">
+                      <h4 className="font-bold text-white flex items-center gap-1.5">
+                        <History className="h-3.5 w-3.5 text-emerald-300" />
+                        <span>পণ্য গ্রহণের ইতিহাস</span>
+                      </h4>
+                      <span className="font-mono text-emerald-300">মোট {userDists.length} বার</span>
+                    </div>
+                    {userDists.length === 0 ? (
+                      <p className="rounded-xl border border-slate-800 bg-[#061028] p-4 text-center text-xs text-slate-400">
+                        এখনো কোনো পণ্য গ্রহণ করেননি।
+                      </p>
+                    ) : (
+                      <div className="max-h-52 overflow-y-auto divide-y divide-slate-800 rounded-xl border border-slate-800 bg-[#061028]">
+                        {userDists.map((rec) => (
+                          <div key={rec.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                            <div className="min-w-0">
+                              <p className="font-semibold text-white truncate">{rec.scheduleTitle}</p>
+                              <p className="text-[10.5px] text-slate-400">
+                                {rec.distributionDate} · {rec.collectedBy === 'nominee' ? `প্রতিনিধি (${rec.collectorName || 'নমিনি'})` : 'সরাসরি গ্রাহক'}
+                              </p>
+                            </div>
+                            <span className="font-mono font-bold text-emerald-300 shrink-0">
+                              {formatCurrency(rec.totalPrice)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
           </div>
         </div>
       )}

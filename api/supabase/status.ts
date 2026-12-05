@@ -7,6 +7,8 @@ import {
   type ApiResponse,
 } from '../_lib/shared';
 
+const SUPABASE_TABLES = ['beneficiaries', 'distributions', 'expenses', 'products'] as const;
+
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (req.method && req.method !== 'GET') {
     res.status(405).json({ ok: false, error: 'Method Not Allowed' });
@@ -25,18 +27,58 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     }
 
     const sb = createClient(SUPABASE_URL, sbKey);
-    const benCheck = await sb.from('beneficiaries').select('nid_number').limit(1);
-    const tablesExist = !benCheck.error;
+    const counts = {
+      beneficiaries: 0,
+      distributions: 0,
+      expenses: 0,
+      products: 0,
+    };
+    const missingTables: string[] = [];
+
+    const checks = await Promise.all(
+      SUPABASE_TABLES.map(async (table) => ({
+        table,
+        result: await sb.from(table).select('*', { count: 'exact', head: true }),
+      }))
+    );
+
+    for (const { table, result } of checks) {
+      if (result.error) {
+        if (result.error.code === 'PGRST205') {
+          missingTables.push(table);
+        } else {
+          res.status(200).json({
+            ok: false,
+            configured: true,
+            url: SUPABASE_URL,
+            tablesExist: false,
+            hasSecretKey: Boolean(SUPABASE_SECRET_KEY),
+            message: `সুপাবেজ টেবিল যাচাইয়ে ত্রুটি (${table}): ${result.error.message}`,
+          });
+          return;
+        }
+      } else {
+        counts[table] = result.count ?? 0;
+      }
+    }
+
+    const tablesExist = missingTables.length === 0;
+    const totalRows =
+      counts.beneficiaries + counts.distributions + counts.expenses + counts.products;
 
     res.status(200).json({
       ok: true,
       configured: true,
       url: SUPABASE_URL,
       tablesExist,
+      missingTables,
+      counts,
       hasSecretKey: Boolean(SUPABASE_SECRET_KEY),
-      message: tablesExist
-        ? 'সুপাবেজ সংযোগ ও ডাটাবেস টেবিল সম্পূর্ণ সক্রিয়।'
-        : 'সুপাবেজ সংযোগ সফল! তবে টেবিল স্কিমা তৈরি করা হয়নি।',
+      message: !tablesExist
+        ? `সুপাবেজ সংযোগ সফল! তবে এই টেবিলগুলো তৈরি করা হয়নি: ${missingTables.join(', ')}।`
+        : totalRows === 0
+          ? 'সুপাবেজ সংযোগ ও ৪টি টেবিলই সফলভাবে তৈরি আছে! এখন ডাটা পাঠাতে "ফায়ারবেজ ➔ সুপাবেজে ডাটা সিঙ্ক করুন" বাটনে ক্লিক করুন।'
+          : `সুপাবেজ সংযোগ ও ডাটাবেস টেবিল সম্পূর্ণ সক্রিয়। (গ্রাহক: ${counts.beneficiaries}, বিতরণ: ${counts.distributions}, খরচ: ${counts.expenses}, পণ্য: ${counts.products})`,
     });
   } catch (err) {
     res.status(500).json({

@@ -10,6 +10,7 @@ export interface ProgramSettings {
   monthlyFrequency: number;
   smsGatewayEnabled?: boolean;
   smsProviderName?: string;
+  adminOnlyFinalApproval?: boolean;
   updatedBy: string;
   updatedAt?: Timestamp;
 }
@@ -24,6 +25,7 @@ export interface Product {
   allocatedQuantity?: number;
   distributedQuantity?: number;
   unitPerBeneficiary?: number;
+  imageUrl?: string;
   isActive: boolean;
   updatedAt?: Timestamp;
 }
@@ -32,8 +34,11 @@ export interface ScheduleItem {
   productId: string;
   name: string;
   unit: string;
+  quantity?: number;
   price: number;
 }
+
+export type ScheduleStatus = 'scheduled' | 'completed' | 'cancelled';
 
 export interface DistributionSchedule {
   id: string;
@@ -46,6 +51,8 @@ export interface DistributionSchedule {
   center?: string;
   items: ScheduleItem[];
   totalPrice: number;
+  status?: ScheduleStatus;
+  cancellationReason?: string;
   isLocked: boolean;
   notificationSent: boolean;
   createdBy: string;
@@ -74,6 +81,10 @@ export interface Beneficiary {
   photoUrl?: string;
   status: BeneficiaryStatus;
   rejectionReason?: string;
+  correctionRequested?: boolean;
+  correctionNote?: string;
+  isSuspended?: boolean;
+  suspensionReason?: string;
   registeredBy: 'citizen' | 'admin' | 'sub_admin';
   approvedBy?: string;
   createdAt?: Timestamp;
@@ -92,6 +103,7 @@ export interface DistributionRecord {
   collectedBy?: 'beneficiary' | 'nominee';
   collectorName?: string;
   collectorNid?: string;
+  attendanceConfirmed?: boolean;
   ownerUid: string;
   ownerEmail: string;
   confirmedByUid: string;
@@ -99,28 +111,110 @@ export interface DistributionRecord {
   confirmedAt?: Timestamp;
 }
 
+export type NotificationType =
+  | 'distribution_announcement'
+  | 'delivery_confirmed'
+  | 'account_approved'
+  | 'account_rejected'
+  | 'price_update'
+  | 'schedule_change'
+  | 'distribution_cancelled'
+  | 'correction_requested'
+  | 'account_status';
+
 export interface AppNotification {
   id: string;
-  type: 'distribution_announcement' | 'delivery_confirmed' | 'account_approved' | 'account_rejected';
+  type: NotificationType;
   title: string;
   message: string;
   targetScope: 'all' | 'user';
   targetEmail: string;
+  targetWard?: string;
   targetNid?: string;
   scheduleId?: string;
   createdBy: string;
   createdAt?: Timestamp;
 }
 
+export interface AdminProfile {
+  email: string;
+  name: string;
+  nidNumber?: string;
+  phone?: string;
+  altPhone?: string;
+  designation?: string;
+  fatherName?: string;
+  motherName?: string;
+  dateOfBirth?: string; // YYYY-MM-DD
+  bloodGroup?: string;
+  contactEmail?: string;
+  officeName?: string;
+  address?: string;
+  bio?: string;
+  photoUrl?: string;
+  addedBy?: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface SubAdminPermissions {
+  canApproveUsers: boolean;
+  canRejectUsers: boolean;
+  canRequestCorrection: boolean;
+  canEditBeneficiary: boolean;
+  canScanQr: boolean;
+  canSendNotifications: boolean;
+  canManageScheduleLock: boolean;
+}
+
+export const DEFAULT_SUB_ADMIN_PERMISSIONS: SubAdminPermissions = {
+  canApproveUsers: true,
+  canRejectUsers: true,
+  canRequestCorrection: true,
+  canEditBeneficiary: true,
+  canScanQr: true,
+  canSendNotifications: true,
+  canManageScheduleLock: false, // Per rule 2.5: restricted unless Admin grants explicitly
+};
+
 export interface SubAdminUser {
   id: string; // email
   email: string;
   name: string;
+  nidNumber?: string;
+  phone?: string;
   assignedWard: string;
   dealerName?: string;
   beneficiaryQuota?: number;
   stockQuotaNote?: string;
+  isSuspended?: boolean;
+  permissions?: Partial<SubAdminPermissions>;
   addedBy: string;
+  createdAt?: Timestamp;
+}
+
+export type AuditActionCategory =
+  | 'login'
+  | 'logout'
+  | 'user_management'
+  | 'sub_admin'
+  | 'product'
+  | 'schedule'
+  | 'distribution'
+  | 'notification'
+  | 'settings'
+  | 'backup'
+  | 'profile';
+
+export interface AuditLogEntry {
+  id: string;
+  category: AuditActionCategory;
+  action: string;
+  details: string;
+  actorEmail: string;
+  actorRole: UserRole;
+  targetId?: string;
+  createdAtIso?: string;
   createdAt?: Timestamp;
 }
 

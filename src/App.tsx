@@ -29,7 +29,10 @@ import {
   BOOTSTRAPPED_ADMIN_EMAIL,
   BOOTSTRAPPED_ADMIN_PROFILE,
   DEFAULT_SETTINGS,
+  DEFAULT_SUB_ADMIN_PERMISSIONS,
+  type AdminProfile,
   type AppNotification,
+  type AuditLogEntry,
   type Beneficiary,
   type CitizenAccount,
   type DistributionRecord,
@@ -38,18 +41,24 @@ import {
   type ProgramSettings,
   type SmsLog,
   type StockLog,
+  type SubAdminPermissions,
   type SubAdminUser,
   type UserRole,
   type Expense,
 } from './types';
 import { normalizeBdPhone, normalizeDigits, normalizeEmail } from './utils/helpers';
 import { hashPasswordOnServer } from './services/gateway';
+import { mergeAuditLogs, readLocalAuditLogs, recordAuditLog } from './services/auditService';
 import { cacheOfflineVerificationData } from './hooks/useOfflineScanQueue';
 import { BrandMark } from './components/BrandMark';
 import { CitizenPortal, type CitizenTab } from './components/CitizenPortal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { StaffDashboard, type StaffTab } from './components/StaffDashboard';
 import { SubAdminDashboard } from './components/SubAdminDashboard';
+import {
+  readLocalAdminProfileRecord,
+  writeLocalAdminProfile,
+} from './components/AdminProfileModal';
 import {
   VisitLandingPage,
   type CitizenAuthPayload,
@@ -119,12 +128,19 @@ export default function App() {
   const [smsLogs, setSmsLogs] = useState<SmsLog[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [subAdmins, setSubAdmins] = useState<SubAdminUser[]>([]);
+  const [firestoreAuditLogs, setFirestoreAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [localAuditTick, setLocalAuditTick] = useState(0);
+  const [adminProfile, setAdminProfile] = useState<AdminProfile | null>(null);
   const [subAdminProfile, setSubAdminProfile] = useState<{
     name: string;
+    nidNumber?: string;
+    phone?: string;
     assignedWard: string;
     dealerName?: string;
     beneficiaryQuota?: number;
     stockQuotaNote?: string;
+    isSuspended?: boolean;
+    permissions: SubAdminPermissions;
   } | null>(null);
   const [previewSubAdmin, setPreviewSubAdmin] = useState(false);
   const [previewCitizen, setPreviewCitizen] = useState(false);
@@ -185,6 +201,7 @@ export default function App() {
         setUser(null);
         setRole('citizen');
         setCitizenAccount(null);
+        setAdminProfile(null);
         setSubAdminProfile(null);
         setPreviewSubAdmin(false);
         setPreviewCitizen(false);
@@ -196,28 +213,136 @@ export default function App() {
       setRoleLoading(true);
       const email = normalizeEmail(firebaseUser.email);
       let resolvedRole: UserRole = 'citizen';
+      let resolvedAdminProfile: AdminProfile | null = null;
       let resolvedSubAdmin: typeof subAdminProfile = null;
 
       try {
-        if (email === BOOTSTRAPPED_ADMIN_EMAIL) {
-          resolvedRole = 'admin';
-        } else {
+        let adminDocData: Partial<AdminProfile> | null = null;
+        try {
           const adminDoc = await getDoc(doc(db, 'admins', email));
           if (adminDoc.exists()) {
-            resolvedRole = 'admin';
-          } else {
-            const subAdminDoc = await getDoc(doc(db, 'subAdmins', email));
-            if (subAdminDoc.exists()) {
-              const data = subAdminDoc.data() as Partial<SubAdminUser>;
-              resolvedRole = 'sub_admin';
-              resolvedSubAdmin = {
-                name: data.name || firebaseUser.displayName || 'সাব-অ্যাডমিন অফিসার',
-                assignedWard: data.assignedWard || 'ইউনিট / ওয়ার্ড ০১',
-                dealerName: data.dealerName,
-                beneficiaryQuota: data.beneficiaryQuota,
-                stockQuotaNote: data.stockQuotaNote,
-              };
+            adminDocData = adminDoc.data() as Partial<AdminProfile>;
+          }
+        } catch {
+          // Non-fatal for bootstrapped admin
+        }
+
+        if (email === BOOTSTRAPPED_ADMIN_EMAIL || adminDocData) {
+          resolvedRole = 'admin';
+          let savedAccData: Partial<CitizenAccount> | null = null;
+          try {
+            const accSnap = await getDoc(doc(db, 'citizenAccounts', email));
+            if (accSnap.exists()) {
+              savedAccData = accSnap.data() as Partial<CitizenAccount>;
             }
+          } catch {
+            // ignore optional lookup errors
+          }
+          const localRecord = readLocalAdminProfileRecord(email);
+          const localAdmin = localRecord?.profile || null;
+          const isBootstrapped = email === BOOTSTRAPPED_ADMIN_EMAIL;
+
+          const adminUpdatedAtMs = adminDocData?.updatedAt?.toMillis?.() ?? 0;
+          const accUpdatedAtMs = savedAccData?.updatedAt?.toMillis?.() ?? 0;
+          const localUpdatedAtMs = localRecord?.localUpdatedAtMs ?? 0;
+
+          // Respect whichever source was saved most recently so edited Name/NID/Phone/details
+          // never revert on reload even before updated firestore.rules are published.
+          const preferAccOverAdmin = Boolean(savedAccData) && accUpdatedAtMs > adminUpdatedAtMs;
+          const preferLocalOverAdmin =
+            Boolean(localAdmin) &&
+            localRecord?.syncedToFirestore === false &&
+            localUpdatedAtMs > adminUpdatedAtMs;
+
+          const resolvedName =
+            (preferLocalOverAdmin ? localAdmin?.name : undefined) ||
+            (preferAccOverAdmin ? savedAccData?.nidName : undefined) ||
+            adminDocData?.name ||
+            savedAccData?.nidName ||
+            localAdmin?.name ||
+            (isBootstrapped
+              ? BOOTSTRAPPED_ADMIN_PROFILE.name
+              : firebaseUser.displayName || 'অ্যাডমিন');
+
+          const rawNid =
+            (preferLocalOverAdmin ? localAdmin?.nidNumber : undefined) ||
+            (preferAccOverAdmin ? savedAccData?.nidNumber : undefined) ||
+            adminDocData?.nidNumber ||
+            savedAccData?.nidNumber ||
+            localAdmin?.nidNumber ||
+            (isBootstrapped ? BOOTSTRAPPED_ADMIN_PROFILE.nidNumber : '');
+
+          const rawPhone =
+            (preferLocalOverAdmin ? localAdmin?.phone : undefined) ||
+            (preferAccOverAdmin ? savedAccData?.phone : undefined) ||
+            adminDocData?.phone ||
+            savedAccData?.phone ||
+            localAdmin?.phone ||
+            (isBootstrapped ? BOOTSTRAPPED_ADMIN_PROFILE.phone : '');
+
+          const pickExtra = <K extends keyof AdminProfile>(key: K): string => {
+            const localVal = typeof localAdmin?.[key] === 'string' ? (localAdmin[key] as string) : undefined;
+            const docVal = typeof adminDocData?.[key] === 'string' ? (adminDocData[key] as string) : undefined;
+            if (preferLocalOverAdmin && localVal !== undefined) return localVal;
+            if (docVal !== undefined) return docVal;
+            if (localVal !== undefined) return localVal;
+            return '';
+          };
+
+          resolvedAdminProfile = {
+            email,
+            name: resolvedName,
+            nidNumber: rawNid ? normalizeDigits(rawNid).replace(/[^\d]/g, '').trim() : undefined,
+            phone: rawPhone ? normalizePhoneInput(rawPhone) : undefined,
+            altPhone: pickExtra('altPhone'),
+            designation: pickExtra('designation') || 'সুপার অ্যাডমিন',
+            fatherName: pickExtra('fatherName'),
+            motherName: pickExtra('motherName'),
+            dateOfBirth: pickExtra('dateOfBirth'),
+            bloodGroup: pickExtra('bloodGroup'),
+            contactEmail: pickExtra('contactEmail'),
+            officeName: pickExtra('officeName'),
+            address: pickExtra('address'),
+            bio: pickExtra('bio'),
+            photoUrl: pickExtra('photoUrl'),
+          };
+          if (adminDocData?.name && !preferLocalOverAdmin && !preferAccOverAdmin) {
+            writeLocalAdminProfile(email, resolvedAdminProfile, {
+              syncedToFirestore: true,
+              updatedAtMs: adminUpdatedAtMs || Date.now(),
+            });
+          }
+        } else {
+          const subAdminDoc = await getDoc(doc(db, 'subAdmins', email));
+          if (subAdminDoc.exists()) {
+            const data = subAdminDoc.data() as Partial<SubAdminUser>;
+            if (data.isSuspended === true) {
+              setAuthError(
+                'আপনার সাব-অ্যাডমিন অ্যাকাউন্টটি অ্যাডমিন কর্তৃক সাময়িকভাবে স্থগিত (Suspended) করা হয়েছে। অনুগ্রহ করে অ্যাডমিনের সাথে যোগাযোগ করুন।'
+              );
+              await signOutUser();
+              setSubAdminProfile(null);
+              setCitizenAccount(null);
+              setUser(null);
+              return;
+            }
+            resolvedRole = 'sub_admin';
+            resolvedSubAdmin = {
+              name: data.name || firebaseUser.displayName || 'সাব-অ্যাডমিন অফিসার',
+              nidNumber: data.nidNumber
+                ? normalizeDigits(data.nidNumber).replace(/[^\d]/g, '').trim()
+                : undefined,
+              phone: data.phone ? normalizePhoneInput(data.phone) : undefined,
+              assignedWard: data.assignedWard || 'ইউনিট / ওয়ার্ড ০১',
+              dealerName: data.dealerName,
+              beneficiaryQuota: data.beneficiaryQuota,
+              stockQuotaNote: data.stockQuotaNote,
+              isSuspended: false,
+              permissions: {
+                ...DEFAULT_SUB_ADMIN_PERMISSIONS,
+                ...(data.permissions || {}),
+              },
+            };
           }
         }
 
@@ -231,15 +356,49 @@ export default function App() {
             const cleanNid = normalizeDigits(pendingStaffAuth.nidNumber).replace(/[^\d]/g, '').trim();
             const cleanPhone = normalizePhoneInput(pendingStaffAuth.phone);
 
-            if (email === BOOTSTRAPPED_ADMIN_EMAIL) {
-              const nameMatches =
-                normalizeAdminName(cleanName) === normalizeAdminName(BOOTSTRAPPED_ADMIN_PROFILE.name);
-              const nidMatches = cleanNid === BOOTSTRAPPED_ADMIN_PROFILE.nidNumber;
-              const phoneMatches = cleanPhone === BOOTSTRAPPED_ADMIN_PROFILE.phone;
+            if (resolvedRole === 'admin' && resolvedAdminProfile) {
+              const mismatched: string[] = [];
+              if (
+                resolvedAdminProfile.name &&
+                normalizeAdminName(cleanName) !== normalizeAdminName(resolvedAdminProfile.name)
+              ) {
+                mismatched.push('নাম');
+              }
+              if (resolvedAdminProfile.nidNumber && cleanNid !== resolvedAdminProfile.nidNumber) {
+                mismatched.push('NID নম্বর');
+              }
+              if (resolvedAdminProfile.phone && cleanPhone !== resolvedAdminProfile.phone) {
+                mismatched.push('মোবাইল নম্বর (পাসওয়ার্ড)');
+              }
 
-              if (!nameMatches || !nidMatches || !phoneMatches) {
+              if (mismatched.length > 0) {
                 setAuthError(
-                  'অ্যাডমিন অ্যাকাউন্টের নাম, NID নম্বর বা মোবাইল নম্বর (পাসওয়ার্ড) সঠিক নয়! অনুগ্রহ করে অ্যাডমিনের সঠিক তথ্য দিয়ে চেষ্টা করুন।'
+                  `অ্যাডমিন অ্যাকাউন্টের ${mismatched.join(', ')} সঠিক নয়! অনুগ্রহ করে অ্যাডমিনের সঠিক তথ্য দিয়ে চেষ্টা করুন।`
+                );
+                await signOutUser();
+                setAdminProfile(null);
+                setCitizenAccount(null);
+                setUser(null);
+                return;
+              }
+            } else if (resolvedRole === 'sub_admin' && resolvedSubAdmin) {
+              const mismatched: string[] = [];
+              if (
+                resolvedSubAdmin.name &&
+                normalizeAdminName(cleanName) !== normalizeAdminName(resolvedSubAdmin.name)
+              ) {
+                mismatched.push('নাম');
+              }
+              if (resolvedSubAdmin.nidNumber && cleanNid !== resolvedSubAdmin.nidNumber) {
+                mismatched.push('NID নম্বর');
+              }
+              if (resolvedSubAdmin.phone && cleanPhone !== resolvedSubAdmin.phone) {
+                mismatched.push('মোবাইল নম্বর (পাসওয়ার্ড)');
+              }
+
+              if (mismatched.length > 0) {
+                setAuthError(
+                  `সাব-অ্যাডমিন অ্যাকাউন্টের ${mismatched.join(', ')} মেলেনি! অনুগ্রহ করে অ্যাডমিন কর্তৃক নিবন্ধিত সঠিক তথ্য দিয়ে লগইন করুন।`
                 );
                 await signOutUser();
                 setCitizenAccount(null);
@@ -290,8 +449,19 @@ export default function App() {
             }
           }
 
+          if (pendingStaffAuth) {
+            void recordAuditLog({
+              category: 'login',
+              action: resolvedRole === 'admin' ? 'অ্যাডমিন লগইন' : 'সাব-অ্যাডমিন লগইন',
+              details: `${resolvedRole === 'admin' ? resolvedAdminProfile?.name || email : resolvedSubAdmin?.name || email} প্যানেলে প্রবেশ করেছেন`,
+              actorEmail: email,
+              actorRole: resolvedRole,
+            }).then(() => setLocalAuditTick((t) => t + 1));
+          }
+
           setAuthError(null);
           setRole(resolvedRole);
+          setAdminProfile(resolvedRole === 'admin' ? resolvedAdminProfile : null);
           setSubAdminProfile(resolvedSubAdmin);
           setCitizenAccount(staffAccountRecord);
           setUser(firebaseUser);
@@ -510,7 +680,17 @@ export default function App() {
         setUser(null);
       } catch {
         if (email === BOOTSTRAPPED_ADMIN_EMAIL) {
+          const fallbackLocal = readLocalAdminProfileRecord(email)?.profile;
           setRole('admin');
+          setAdminProfile(
+            fallbackLocal || {
+              email: BOOTSTRAPPED_ADMIN_PROFILE.email,
+              name: BOOTSTRAPPED_ADMIN_PROFILE.name,
+              nidNumber: BOOTSTRAPPED_ADMIN_PROFILE.nidNumber,
+              phone: BOOTSTRAPPED_ADMIN_PROFILE.phone,
+              designation: 'সুপার অ্যাডমিন',
+            }
+          );
           setSubAdminProfile(null);
           setUser(firebaseUser);
         } else {
@@ -704,6 +884,7 @@ export default function App() {
 
       let unsubExpenses = () => {};
       let unsubSubAdmins = () => {};
+      let unsubAuditLogs = () => {};
       if (role === 'admin') {
         unsubExpenses = onSnapshot(
           query(collection(db, 'expenses'), orderBy('createdAt', 'desc'), limit(250)),
@@ -730,6 +911,36 @@ export default function App() {
           },
           (err) => handleFirestoreError(err, OperationType.LIST, 'subAdmins')
         );
+
+        unsubAuditLogs = onSnapshot(
+          query(collection(db, 'auditLogs'), orderBy('createdAt', 'desc'), limit(150)),
+          (snap) => {
+            setFirestoreAuditLogs(
+              snap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data() as Omit<AuditLogEntry, 'id'>),
+              }))
+            );
+          },
+          () => {
+            // Non-fatal before updated firestore.rules are published on external project
+          }
+        );
+      } else {
+        unsubAuditLogs = onSnapshot(
+          query(collection(db, 'auditLogs'), where('actorEmail', '==', email), limit(100)),
+          (snap) => {
+            setFirestoreAuditLogs(
+              snap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data() as Omit<AuditLogEntry, 'id'>),
+              }))
+            );
+          },
+          () => {
+            // Non-fatal before rules publish
+          }
+        );
       }
 
       return () => {
@@ -740,6 +951,7 @@ export default function App() {
         unsubSmsLogs();
         unsubExpenses();
         unsubSubAdmins();
+        unsubAuditLogs();
       };
     }
 
@@ -891,10 +1103,25 @@ export default function App() {
     }
   };
 
+  const mergedAuditLogs = useMemo(() => {
+    void localAuditTick;
+    return mergeAuditLogs(firestoreAuditLogs, readLocalAuditLogs());
+  }, [firestoreAuditLogs, localAuditTick]);
+
   const handleLogout = async () => {
+    if (user?.email && (role === 'admin' || role === 'sub_admin')) {
+      void recordAuditLog({
+        category: 'logout',
+        action: role === 'admin' ? 'অ্যাডমিন লগআউট' : 'সাব-অ্যাডমিন লগআউট',
+        details: `${normalizeEmail(user.email)} সেশন সমাপ্ত করেছেন`,
+        actorEmail: normalizeEmail(user.email),
+        actorRole: role,
+      });
+    }
     pendingCitizenAuthRef.current = null;
     setPreviewSubAdmin(false);
     setPreviewCitizen(false);
+    setAdminProfile(null);
     setSubAdminProfile(null);
     setCitizenAccount(null);
     await signOutUser();
@@ -925,7 +1152,11 @@ export default function App() {
         <CitizenPortal
           userUid={user.uid}
           userEmail={normalizeEmail(user.email || '')}
-          displayName={user.displayName || ''}
+          displayName={
+            role === 'admin'
+              ? adminProfile?.name || user.displayName || ''
+              : user.displayName || ''
+          }
           beneficiary={role === 'admin' ? null : citizenBeneficiary}
           citizenAccount={role === 'admin' ? null : citizenAccount}
           settings={settings}
@@ -953,7 +1184,7 @@ export default function App() {
           staffEmail={normalizeEmail(user.email || '')}
           officerName={
             role === 'admin'
-              ? user.displayName || 'সুপার অ্যাডমিন (প্রিভিউ)'
+              ? adminProfile?.name || user.displayName || 'সুপার অ্যাডমিন (প্রিভিউ)'
               : subAdminProfile?.name || user.displayName || undefined
           }
           assignedWard={
@@ -964,6 +1195,12 @@ export default function App() {
           dealerName={role === 'sub_admin' ? subAdminProfile?.dealerName : undefined}
           beneficiaryQuota={role === 'sub_admin' ? subAdminProfile?.beneficiaryQuota : undefined}
           stockQuotaNote={role === 'sub_admin' ? subAdminProfile?.stockQuotaNote : undefined}
+          permissions={
+            role === 'admin'
+              ? { ...DEFAULT_SUB_ADMIN_PERMISSIONS, canManageScheduleLock: true }
+              : subAdminProfile?.permissions || DEFAULT_SUB_ADMIN_PERMISSIONS
+          }
+          auditLogs={mergedAuditLogs}
           isAdminPreview={role === 'admin'}
           onExitPreview={() => setPreviewSubAdmin(false)}
           settings={settings}
@@ -989,6 +1226,17 @@ export default function App() {
           role={role}
           staffUid={user.uid}
           staffEmail={normalizeEmail(user.email || '')}
+          adminProfile={adminProfile}
+          onAdminProfileUpdated={(updated) => {
+            setAdminProfile(updated);
+            void recordAuditLog({
+              category: 'profile',
+              action: 'অ্যাডমিন প্রোফাইল আপডেট',
+              details: `নাম: ${updated.name}${updated.phone ? ` · ফোন: ${updated.phone}` : ''}`,
+              actorEmail: normalizeEmail(user.email || ''),
+              actorRole: 'admin',
+            }).then(() => setLocalAuditTick((t) => t + 1));
+          }}
           settings={settings}
           products={products}
           schedules={schedules}
@@ -996,6 +1244,8 @@ export default function App() {
           distributions={allDistributions}
           notifications={allNotifications}
           subAdmins={subAdmins}
+          auditLogs={mergedAuditLogs}
+          onRefreshAuditLogs={() => setLocalAuditTick((t) => t + 1)}
           stockLogs={stockLogs}
           smsLogs={smsLogs}
           expenses={expenses}

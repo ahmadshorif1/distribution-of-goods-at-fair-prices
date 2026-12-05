@@ -552,7 +552,7 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
       const cleanNomNid = nomineeNid.trim();
       const cleanNomPhone = nomineePhone.trim();
 
-      await updateDoc(doc(db, 'beneficiaries', beneficiary.nidNumber), {
+      const basePayload = {
         name: name.trim(),
         fatherName: fatherName.trim(),
         motherName: motherName.trim(),
@@ -565,10 +565,26 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
         nomineeNid: cleanNomNid,
         nomineePhone: cleanNomPhone,
         ...(photoUrl ? { photoUrl } : {}),
-        status: 'pending',
+        status: 'pending' as const,
         rejectionReason: '',
         updatedAt: serverTimestamp(),
-      });
+      };
+
+      try {
+        await updateDoc(doc(db, 'beneficiaries', beneficiary.nidNumber), {
+          ...basePayload,
+          ...(beneficiary.correctionRequested
+            ? { correctionRequested: false, correctionNote: '' }
+            : {}),
+        });
+      } catch (updateErr) {
+        const msg = updateErr instanceof Error ? updateErr.message : String(updateErr);
+        if (beneficiary.correctionRequested && msg.includes('permission-denied')) {
+          await updateDoc(doc(db, 'beneficiaries', beneficiary.nidNumber), basePayload);
+        } else {
+          throw updateErr;
+        }
+      }
       setIsEditingRejected(false);
       showToast('সংশোধিত তথ্য পুনরায় যাচাইয়ের জন্য পাঠানো হয়েছে।');
     } catch (err) {
@@ -1293,6 +1309,56 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
             >
               <X className="h-4 w-4" />
             </button>
+          </div>
+        )}
+
+        {/* Account Suspended Notice Banner */}
+        {effectiveBeneficiary?.isSuspended && (
+          <div className="mx-3 mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-rose-400/55 bg-rose-950/75 px-3.5 py-2 text-xs text-rose-100 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <XCircle className="h-4 w-4 text-rose-300 shrink-0" />
+              <span className="truncate">
+                <strong>অ্যাকাউন্ট সাময়িকভাবে স্থগিত:</strong>{' '}
+                {effectiveBeneficiary.suspensionReason || 'বিস্তারিত জানতে স্থানীয় কর্তৃপক্ষের সাথে যোগাযোগ করুন।'}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Information Correction Requested Banner */}
+        {effectiveBeneficiary?.correctionRequested && (
+          <div className="mx-3 mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/55 bg-amber-950/70 px-3.5 py-2 text-xs text-amber-100 shrink-0">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <Clock className="h-4 w-4 text-amber-300 shrink-0" />
+              <span>
+                <strong>তথ্য সংশোধনের অনুরোধ:</strong>{' '}
+                {effectiveBeneficiary.correctionNote || 'আপনার প্রোফাইল তথ্য যাচাই করে পুনরায় জমা দিন।'}
+              </span>
+            </div>
+            {beneficiary && (
+              <button
+                type="button"
+                onClick={() => {
+                  setName(beneficiary.name);
+                  setFatherName(beneficiary.fatherName);
+                  setMotherName(beneficiary.motherName);
+                  setPhone(beneficiary.phone);
+                  setPhoneVerified(Boolean(beneficiary.phoneVerified));
+                  setWard(beneficiary.ward || '');
+                  setCenter(beneficiary.center || '');
+                  setNomineeName(beneficiary.nomineeName || '');
+                  setNomineeRelation(beneficiary.nomineeRelation || '');
+                  setNomineeNid(beneficiary.nomineeNid || '');
+                  setNomineePhone(beneficiary.nomineePhone || '');
+                  setPhotoUrl(beneficiary.photoUrl || '');
+                  setIsEditingRejected(true);
+                  navigateTo('profile');
+                }}
+                className="rounded-lg bg-amber-500 px-3 py-1 text-[11px] font-bold text-slate-950 hover:bg-amber-400 cursor-pointer shrink-0"
+              >
+                তথ্য সংশোধন করুন
+              </button>
+            )}
           </div>
         )}
 
@@ -2023,10 +2089,22 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
                       </form>
                     )}
 
-                    {beneficiary && beneficiary.status === 'rejected' && (
-                      <div className="mt-5 rounded-xl border border-rose-400/40 bg-rose-500/15 p-4 space-y-3">
-                        <p className="text-sm font-bold text-rose-200">
-                          বাতিলের কারণ: {beneficiary.rejectionReason || 'তথ্যে অসঙ্গতি রয়েছে।'}
+                    {beneficiary && (beneficiary.status === 'rejected' || beneficiary.correctionRequested) && (
+                      <div
+                        className={`mt-5 rounded-xl border p-4 space-y-3 ${
+                          beneficiary.status === 'rejected'
+                            ? 'border-rose-400/40 bg-rose-500/15'
+                            : 'border-amber-400/40 bg-amber-500/15'
+                        }`}
+                      >
+                        <p
+                          className={`text-sm font-bold ${
+                            beneficiary.status === 'rejected' ? 'text-rose-200' : 'text-amber-200'
+                          }`}
+                        >
+                          {beneficiary.status === 'rejected'
+                            ? `বাতিলের কারণ: ${beneficiary.rejectionReason || 'তথ্যে অসঙ্গতি রয়েছে।'}`
+                            : `তথ্য সংশোধনের অনুরোধ: ${beneficiary.correctionNote || 'আপনার তথ্য যাচাই ও সংশোধন করে পুনরায় জমা দিন।'}`}
                         </p>
                         {!isEditingRejected ? (
                           <button
