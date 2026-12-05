@@ -73,6 +73,7 @@ import {
   type DistributionSchedule,
   type NotificationType,
   type Product,
+  type ProfileChangeRequest,
   type AdminProfile,
   type ProgramSettings,
   type ScheduleItem,
@@ -80,6 +81,7 @@ import {
   type StockLog,
   type SubAdminPermissions,
   type SubAdminUser,
+  type SupportTicket,
   type UserRole,
   type Expense,
 } from '../types';
@@ -94,6 +96,7 @@ import {
   normalizeDigits,
   normalizeEmail,
 } from '../utils/helpers';
+import { matchAndRankBeneficiaries } from '../utils/beneficiarySearch';
 import {
   Calendar3DIllustration,
   Hero3DGlobeIllustration,
@@ -106,8 +109,29 @@ import { EditBeneficiaryModal } from './EditBeneficiaryModal';
 import { AdminProfileModal } from './AdminProfileModal';
 import { AdminExtraReportsPanel } from './AdminExtraReportsPanel';
 import { SecurityAuditBackupPanel } from './SecurityAuditBackupPanel';
+import { StaffCitizenRequestsPanel } from './StaffCitizenRequestsPanel';
+import { StockManagementPanel } from './StockManagementPanel';
+import { BeneficiaryLimitManagerPanel } from './BeneficiaryLimitManagerPanel';
+import { CancellationHistoryPanel } from './CancellationHistoryPanel';
+import { Boxes as BoxesIcon, CalendarPlus as CalendarPlusIcon } from 'lucide-react';
 import { useNotificationReadState } from '../hooks/useNotificationReadState';
 import { recordAuditLog } from '../services/auditService';
+import {
+  CANCELLATION_REASON_LABELS,
+  releaseScheduleStockReservation,
+  reserveScheduleStock,
+  saveLocalScheduleMeta,
+} from '../services/inventoryLimitService';
+import { useLanguage } from '../i18n/LanguageContext';
+import { ReportExportCenterPanel } from './ReportExportCenterPanel';
+import { FraudDetectionPanel } from './FraudDetectionPanel';
+import type {
+  BackupHistoryEntry,
+  BeneficiaryLimitConfig,
+  BeneficiaryMonthlyUsage,
+  CancellationReasonCategory,
+  FraudAlert,
+} from '../types';
 import {
   getPushPermission,
   requestPushPermission,
@@ -151,6 +175,15 @@ interface StaffDashboardProps {
   subAdmins: SubAdminUser[];
   auditLogs?: AuditLogEntry[];
   onRefreshAuditLogs?: () => void;
+  supportTickets?: SupportTicket[];
+  profileChangeRequests?: ProfileChangeRequest[];
+  fraudAlerts?: FraudAlert[];
+  backupHistory?: BackupHistoryEntry[];
+  onRefreshSecurityData?: () => void;
+  beneficiaryLimits?: BeneficiaryLimitConfig[];
+  beneficiaryUsage?: BeneficiaryMonthlyUsage[];
+  onRefreshWorkflow?: () => void;
+  onRefreshInventory?: () => void;
   stockLogs?: StockLog[];
   smsLogs?: SmsLog[];
   expenses?: Expense[];
@@ -176,6 +209,15 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   subAdmins,
   auditLogs = [],
   onRefreshAuditLogs,
+  supportTickets = [],
+  profileChangeRequests = [],
+  fraudAlerts = [],
+  backupHistory = [],
+  onRefreshSecurityData,
+  beneficiaryLimits = [],
+  beneficiaryUsage = [],
+  onRefreshWorkflow,
+  onRefreshInventory,
   stockLogs = [],
   smsLogs = [],
   expenses = [],
@@ -188,9 +230,12 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   const isAdmin = role === 'admin';
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showAdminProfileModal, setShowAdminProfileModal] = useState(false);
-  const [lang, setLang] = useState<'bn' | 'en'>('bn');
+  const { lang, toggleLang } = useLanguage();
   const [notifMenuOpen, setNotifMenuOpen] = useState(false);
   const [globalSearch, setGlobalSearch] = useState('');
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [benSearchCommitted, setBenSearchCommitted] = useState(false);
+  const [benSearchDropdownOpen, setBenSearchDropdownOpen] = useState(false);
 
   const adminDisplayName = adminProfile?.name?.trim() || (lang === 'bn' ? 'সুপার অ্যাডমিন' : 'Super Admin');
   const adminDesignation = adminProfile?.designation?.trim() || (lang === 'bn' ? 'সুপার অ্যাডমিন' : 'Super Admin');
@@ -476,11 +521,31 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     Record<string, { quantity?: string; price?: string }>
   >({});
   const [sNotifyScheduleChange, setSNotifyScheduleChange] = useState(true);
+  const [prodSubView, setProdSubView] = useState<'catalog' | 'inventory'>('catalog');
+  const [benSubView, setBenSubView] = useState<'list' | 'limits'>('list');
   const [cancelScheduleTarget, setCancelScheduleTarget] = useState<DistributionSchedule | null>(
     null
   );
+  const [cancelScheduleCategory, setCancelScheduleCategory] =
+    useState<CancellationReasonCategory>('administrative');
   const [cancelScheduleReason, setCancelScheduleReason] = useState('');
+  const [cancelScheduleDetails, setCancelScheduleDetails] = useState('');
+  const [cancelAutoReleaseStock, setCancelAutoReleaseStock] = useState(true);
   const [cancelScheduleSaving, setCancelScheduleSaving] = useState(false);
+
+  const [rescheduleTarget, setRescheduleTarget] = useState<DistributionSchedule | null>(null);
+  const [rescheduleDate, setRescheduleDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [rescheduleTimeRange, setRescheduleTimeRange] = useState('সকাল ৯:০০ - দুপুর ১২:০০');
+  const [rescheduleLocation, setRescheduleLocation] = useState('');
+  const [rescheduleSaving, setRescheduleSaving] = useState(false);
+  const [rescheduleError, setRescheduleError] = useState<string | null>(null);
+
+  const [reserveTarget, setReserveTarget] = useState<DistributionSchedule | null>(null);
+  const [reserveCount, setReserveCount] = useState('50');
+  const [reserveSaving, setReserveSaving] = useState(false);
+  const [reserveError, setReserveError] = useState<string | null>(null);
+  const [releasingScheduleId, setReleasingScheduleId] = useState<string | null>(null);
+
   const [sSaving, setSSaving] = useState(false);
   const [broadcastingScheduleId, setBroadcastingScheduleId] = useState<string | null>(null);
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
@@ -599,10 +664,22 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     setSidebarOpen(false);
   };
 
+  const globalSearchMatches = useMemo(
+    () =>
+      globalSearch.trim()
+        ? matchAndRankBeneficiaries(beneficiaries, globalSearch).slice(0, 8)
+        : [],
+    [beneficiaries, globalSearch]
+  );
+
   const handleGlobalSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!globalSearch.trim()) return;
-    setSearchQuery(globalSearch.trim());
+    const trimmed = globalSearch.trim();
+    if (!trimmed) return;
+    setSearchQuery(trimmed);
+    setBenSearchCommitted(true);
+    setBenSearchDropdownOpen(false);
+    setGlobalSearchOpen(false);
     setStatusFilter('all');
     onTabChange('beneficiaries');
   };
@@ -634,29 +711,23 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   }, [beneficiaries, schedules]);
 
   const effectiveFilter = activeTab === 'requests' ? 'pending' : statusFilter;
-  const filteredBeneficiaries = beneficiaries.filter((b) => {
-    const matchesStatus =
-      effectiveFilter === 'all' ||
-      (effectiveFilter === 'suspended'
-        ? b.isSuspended === true
-        : effectiveFilter === 'correction'
-          ? b.correctionRequested === true
-          : b.status === effectiveFilter);
-    const matchesWard =
-      !selectedWardFilter || (b.ward || '').trim() === selectedWardFilter;
-    const matchesCenter =
-      !selectedCenterFilter || (b.center || '').trim() === selectedCenterFilter;
-    const q = searchQuery.trim().toLowerCase();
-    const matchesSearch =
-      !q ||
-      b.name.toLowerCase().includes(q) ||
-      b.nidNumber.includes(q) ||
-      b.phone.includes(q) ||
-      b.cardNumber.toLowerCase().includes(q) ||
-      (b.ward || '').toLowerCase().includes(q) ||
-      (b.center || '').toLowerCase().includes(q);
-    return matchesStatus && matchesWard && matchesCenter && matchesSearch;
-  });
+  const filteredBeneficiaries = useMemo(() => {
+    const base = beneficiaries.filter((b) => {
+      const matchesStatus =
+        effectiveFilter === 'all' ||
+        (effectiveFilter === 'suspended'
+          ? b.isSuspended === true
+          : effectiveFilter === 'correction'
+            ? b.correctionRequested === true
+            : b.status === effectiveFilter);
+      const matchesWard =
+        !selectedWardFilter || (b.ward || '').trim() === selectedWardFilter;
+      const matchesCenter =
+        !selectedCenterFilter || (b.center || '').trim() === selectedCenterFilter;
+      return matchesStatus && matchesWard && matchesCenter;
+    });
+    return searchQuery.trim() ? matchAndRankBeneficiaries(base, searchQuery) : base;
+  }, [beneficiaries, effectiveFilter, selectedWardFilter, selectedCenterFilter, searchQuery]);
 
   const recentActivities = useMemo(() => {
     const events: {
@@ -1616,52 +1687,322 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   const handleCancelScheduleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isAdmin || !cancelScheduleTarget) return;
-    const reason = cancelScheduleReason.trim() || 'অনিবার্য কারণবশত এই দফার বিতরণ বাতিল করা হয়েছে।';
+    const reason =
+      cancelScheduleReason.trim() ||
+      CANCELLATION_REASON_LABELS[cancelScheduleCategory] ||
+      'অনিবার্য কারণবশত এই দফার বিতরণ বাতিল করা হয়েছে।';
+    const details = cancelScheduleDetails.trim().slice(0, 600);
+    const cancelledAtIso = new Date().toISOString();
+    const categoryLabel = CANCELLATION_REASON_LABELS[cancelScheduleCategory];
     setCancelScheduleSaving(true);
     try {
       let legacyFallback = false;
       try {
         await updateDoc(doc(db, 'schedules', cancelScheduleTarget.id), {
           status: 'cancelled',
+          cancellationCategory: cancelScheduleCategory,
           cancellationReason: reason.slice(0, 300),
+          ...(details ? { cancellationDetails: details } : {}),
+          cancelledBy: staffEmail,
+          cancelledAtIso,
           isLocked: true,
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
         if (isPermissionDenied(err)) {
-          await updateDoc(doc(db, 'schedules', cancelScheduleTarget.id), {
-            isLocked: true,
-            updatedAt: serverTimestamp(),
-          });
+          try {
+            await updateDoc(doc(db, 'schedules', cancelScheduleTarget.id), {
+              status: 'cancelled',
+              cancellationReason: reason.slice(0, 300),
+              isLocked: true,
+              updatedAt: serverTimestamp(),
+            });
+          } catch (innerErr) {
+            if (!isPermissionDenied(innerErr)) throw innerErr;
+            await updateDoc(doc(db, 'schedules', cancelScheduleTarget.id), {
+              isLocked: true,
+              updatedAt: serverTimestamp(),
+            });
+          }
           legacyFallback = true;
         } else {
           throw err;
         }
       }
+
+      saveLocalScheduleMeta(cancelScheduleTarget.id, {
+        status: 'cancelled',
+        cancellationCategory: cancelScheduleCategory,
+        cancellationReason: reason.slice(0, 300),
+        ...(details ? { cancellationDetails: details } : {}),
+        cancelledBy: staffEmail,
+        cancelledAtIso,
+      });
+
+      let releasedNote = '';
+      if (cancelAutoReleaseStock) {
+        try {
+          const rel = await releaseScheduleStockReservation({
+            schedule: cancelScheduleTarget,
+            products,
+            actorEmail: staffEmail,
+            reason: `${categoryLabel}: ${reason}`,
+          });
+          if (rel.released) {
+            releasedNote = ` এবং রিজার্ভকৃত স্টক (${rel.releasedItems.length}টি পণ্য) মুক্ত করা হয়েছে`;
+          }
+        } catch {
+          // non-fatal
+        }
+      }
+
+      const fullMsg = [
+        `${cancelScheduleTarget.distributionDate} তারিখের "${cancelScheduleTarget.title}" (স্থান: ${cancelScheduleTarget.location}) বিতরণ কর্মসূচি বাতিল করা হয়েছে।`,
+        `কারণের ধরন: ${categoryLabel}`,
+        `কারণ: ${reason}`,
+        details ? `বিস্তারিত: ${details}` : '',
+        'নতুন তারিখ নির্ধারণ হলে পুনরায় নোটিফিকেশনের মাধ্যমে জানানো হবে।',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
       await sendNotificationSafe({
         type: 'distribution_cancelled',
         title: `বিতরণ বাতিল বিজ্ঞপ্তি: ${cancelScheduleTarget.title}`,
-        message: `${cancelScheduleTarget.distributionDate} তারিখের "${cancelScheduleTarget.title}" (স্থান: ${cancelScheduleTarget.location}) বিতরণ কর্মসূচি বাতিল করা হয়েছে।\nকারণ: ${reason}`,
+        message: fullMsg,
         targetScope: 'all',
+        ...(cancelScheduleTarget.ward ? { targetWard: cancelScheduleTarget.ward } : {}),
         scheduleId: cancelScheduleTarget.id,
       });
+
+      // Notify assigned Sub-Admins personally (ward-matched or all active Sub-Admins if global)
+      const targetWardLower = (cancelScheduleTarget.ward || '').trim().toLowerCase();
+      const matchedSubAdmins = subAdmins.filter((sa) => {
+        if (sa.isSuspended || !sa.email) return false;
+        if (!targetWardLower) return true;
+        const saWard = (sa.assignedWard || '').trim().toLowerCase();
+        return !saWard || saWard === targetWardLower || saWard.includes(targetWardLower) || targetWardLower.includes(saWard);
+      });
+      await Promise.allSettled(
+        matchedSubAdmins.map((sa) =>
+          sendNotificationSafe({
+            type: 'distribution_cancelled',
+            title: `[সাব-অ্যাডমিন] বিতরণ বাতিল: ${cancelScheduleTarget.title}`,
+            message: `অ্যাডমিন ${cancelScheduleTarget.distributionDate} তারিখের "${cancelScheduleTarget.title}" কর্মসূচি বাতিল করেছেন। এই সময়সূচিতে QR বিতরণ বন্ধ রাখা হয়েছে।\nধরন: ${categoryLabel} · কারণ: ${reason}`,
+            targetScope: 'user',
+            targetEmail: sa.email,
+            scheduleId: cancelScheduleTarget.id,
+          })
+        )
+      );
+
       logStaffAction(
         'schedule',
         'বিতরণ বাতিল',
-        `${cancelScheduleTarget.title} · কারণ: ${reason}`,
+        `${cancelScheduleTarget.title} · ধরন: ${categoryLabel} · কারণ: ${reason}${releasedNote}`,
         cancelScheduleTarget.id
       );
+      onRefreshInventory?.();
       showSuccess(
         legacyFallback
-          ? 'সময়সূচি লক ও বাতিল বিজ্ঞপ্তি পাঠানো হয়েছে (বাতিল ব্যাজে আপডেটেড firestore.rules পাবলিশ করুন)।'
-          : `"${cancelScheduleTarget.title}" বাতিল করা হয়েছে এবং সকল গ্রাহককে জানানো হয়েছে।`
+          ? `"${cancelScheduleTarget.title}" বাতিল/লক ও বিজ্ঞপ্তি পাঠানো হয়েছে${releasedNote} (সব নতুন ফিল্ড ক্লাউডে সংরক্ষণে firestore.rules পাবলিশ করুন)।`
+          : `"${cancelScheduleTarget.title}" বাতিল করা হয়েছে, গ্রাহক ও ${matchedSubAdmins.length} জন সাব-অ্যাডমিনকে জানানো হয়েছে${releasedNote}।`
       );
       setCancelScheduleTarget(null);
+      setCancelScheduleCategory('administrative');
       setCancelScheduleReason('');
+      setCancelScheduleDetails('');
+      setCancelAutoReleaseStock(true);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `schedules/${cancelScheduleTarget.id}`);
     } finally {
       setCancelScheduleSaving(false);
+    }
+  };
+
+  const openRescheduleModal = (sch: DistributionSchedule) => {
+    setRescheduleTarget(sch);
+    const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    setRescheduleDate(sch.rescheduledDate || tomorrow);
+    setRescheduleTimeRange(sch.rescheduledTimeRange || sch.timeRange || 'সকাল ৯:০০ - দুপুর ১২:০০');
+    setRescheduleLocation(sch.rescheduledLocation || sch.location || '');
+    setRescheduleError(null);
+  };
+
+  const handleRescheduleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !rescheduleTarget) return;
+    const nextDate = rescheduleDate.trim();
+    const nextTime = rescheduleTimeRange.trim() || rescheduleTarget.timeRange;
+    const nextLoc = rescheduleLocation.trim() || rescheduleTarget.location;
+    if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(nextDate)) {
+      setRescheduleError('সঠিক নতুন তারিখ নির্বাচন করুন।');
+      return;
+    }
+    setRescheduleSaving(true);
+    setRescheduleError(null);
+    try {
+      const newRef = doc(collection(db, 'schedules'));
+      const newTitle = `${rescheduleTarget.title} (পুনঃনির্ধারিত)`.slice(0, 120);
+      const dayName = getBengaliDayName(nextDate);
+      const baseNewDoc: Record<string, unknown> = {
+        title: newTitle,
+        distributionDate: nextDate,
+        dayName,
+        timeRange: nextTime.slice(0, 80),
+        location: nextLoc.slice(0, 180),
+        ...(rescheduleTarget.ward ? { ward: rescheduleTarget.ward } : {}),
+        ...(rescheduleTarget.center ? { center: rescheduleTarget.center } : {}),
+        items: rescheduleTarget.items,
+        totalPrice: rescheduleTarget.totalPrice,
+        isLocked: true,
+        status: 'scheduled',
+        notificationSent: true,
+        rescheduledFromId: rescheduleTarget.id,
+        createdBy: staffEmail,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      try {
+        await setDoc(newRef, baseNewDoc);
+      } catch (err) {
+        if (!isPermissionDenied(err)) throw err;
+        await setDoc(newRef, {
+          title: newTitle,
+          distributionDate: nextDate,
+          dayName,
+          timeRange: nextTime.slice(0, 80),
+          location: nextLoc.slice(0, 180),
+          items: rescheduleTarget.items,
+          totalPrice: rescheduleTarget.totalPrice,
+          isLocked: true,
+          notificationSent: true,
+          createdBy: staffEmail,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      saveLocalScheduleMeta(newRef.id, {
+        rescheduledFromId: rescheduleTarget.id,
+        status: 'scheduled',
+      });
+
+      try {
+        await updateDoc(doc(db, 'schedules', rescheduleTarget.id), {
+          rescheduledDate: nextDate,
+          rescheduledTimeRange: nextTime.slice(0, 80),
+          rescheduledLocation: nextLoc.slice(0, 180),
+          rescheduledScheduleId: newRef.id,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Mirrored locally if external Firestore rules haven't published reschedule fields yet
+      }
+
+      saveLocalScheduleMeta(rescheduleTarget.id, {
+        status: 'cancelled',
+        rescheduledDate: nextDate,
+        rescheduledTimeRange: nextTime.slice(0, 80),
+        rescheduledLocation: nextLoc.slice(0, 180),
+        rescheduledScheduleId: newRef.id,
+      });
+
+      const msg = `বাতিলকৃত "${rescheduleTarget.title}" (${rescheduleTarget.distributionDate}) কর্মসূচি নতুন তারিখে পুনঃনির্ধারণ করা হয়েছে।\nনতুন তারিখ: ${nextDate} (${dayName})\nসময়: ${nextTime}\nস্থান: ${nextLoc}`;
+      await sendNotificationSafe({
+        type: 'distribution_rescheduled',
+        title: `নতুন বিতরণ তারিখ ঘোষণা: ${rescheduleTarget.title}`,
+        message: msg,
+        targetScope: 'all',
+        ...(rescheduleTarget.ward ? { targetWard: rescheduleTarget.ward } : {}),
+        scheduleId: newRef.id,
+      });
+
+      const targetWardLower = (rescheduleTarget.ward || '').trim().toLowerCase();
+      const matchedSubAdmins = subAdmins.filter((sa) => {
+        if (sa.isSuspended || !sa.email) return false;
+        if (!targetWardLower) return true;
+        const saWard = (sa.assignedWard || '').trim().toLowerCase();
+        return !saWard || saWard === targetWardLower || saWard.includes(targetWardLower) || targetWardLower.includes(saWard);
+      });
+      await Promise.allSettled(
+        matchedSubAdmins.map((sa) =>
+          sendNotificationSafe({
+            type: 'distribution_rescheduled',
+            title: `[সাব-অ্যাডমিন] নতুন তারিখ: ${rescheduleTarget.title}`,
+            message: msg,
+            targetScope: 'user',
+            targetEmail: sa.email,
+            scheduleId: newRef.id,
+          })
+        )
+      );
+
+      logStaffAction(
+        'schedule',
+        'বিতরণ রিসিডিউল',
+        `${rescheduleTarget.title} (${rescheduleTarget.distributionDate} → ${nextDate}, ${nextTime})`,
+        newRef.id
+      );
+      onRefreshInventory?.();
+      showSuccess(`নতুন সময়সূচি (${nextDate}) তৈরি হয়েছে এবং সকল গ্রাহক ও সাব-অ্যাডমিনকে জানানো হয়েছে।`);
+      setRescheduleTarget(null);
+    } catch (err) {
+      setRescheduleError(
+        err instanceof Error ? err.message : 'নতুন তারিখ সংরক্ষণ করা যায়নি।'
+      );
+    } finally {
+      setRescheduleSaving(false);
+    }
+  };
+
+  const handleReserveStockSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !reserveTarget) return;
+    setReserveSaving(true);
+    setReserveError(null);
+    try {
+      const result = await reserveScheduleStock({
+        schedule: reserveTarget,
+        expectedBeneficiaries: Number(reserveCount),
+        products,
+        actorEmail: staffEmail,
+      });
+      onRefreshInventory?.();
+      onRefreshAuditLogs?.();
+      showSuccess(
+        `"${reserveTarget.title}"-এর জন্য ${reserveCount} জন গ্রাহকের স্টক (${result.reservations.length}টি পণ্য) রিজার্ভ হয়েছে।`
+      );
+      setReserveTarget(null);
+    } catch (err) {
+      setReserveError(err instanceof Error ? err.message : 'স্টক রিজার্ভ ব্যর্থ হয়েছে।');
+    } finally {
+      setReserveSaving(false);
+    }
+  };
+
+  const handleManualReleaseReservation = async (sch: DistributionSchedule) => {
+    if (!isAdmin || releasingScheduleId) return;
+    setReleasingScheduleId(sch.id);
+    try {
+      const res = await releaseScheduleStockReservation({
+        schedule: sch,
+        products,
+        actorEmail: staffEmail,
+        reason: sch.cancellationReason || 'অ্যাডমিন কর্তৃক রিজার্ভ মুক্ত',
+      });
+      onRefreshInventory?.();
+      onRefreshAuditLogs?.();
+      showSuccess(
+        res.released
+          ? `"${sch.title}"-এর রিজার্ভকৃত স্টক (${res.releasedItems.length}টি পণ্য) সফলভাবে মুক্ত করা হয়েছে।`
+          : 'এই সময়সূচির রিজার্ভ আগেই মুক্ত করা হয়েছে।'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `schedules/${sch.id}`);
+    } finally {
+      setReleasingScheduleId(null);
     }
   };
 
@@ -2569,10 +2910,114 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                 <input
                   type="text"
                   value={globalSearch}
-                  onChange={(e) => setGlobalSearch(e.target.value)}
-                  placeholder={t('নাম, NID বা কার্ড নম্বর খুঁজুন...', 'Search anything...')}
-                  className="w-full h-8 rounded-full border border-cyan-400/35 bg-[#0A1A42]/95 pl-8 pr-3 py-1 text-xs text-white placeholder:text-slate-400 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] focus:border-cyan-300 focus:outline-none"
+                  onFocus={() => setGlobalSearchOpen(true)}
+                  onBlur={() => setTimeout(() => setGlobalSearchOpen(false), 160)}
+                  onChange={(e) => {
+                    setGlobalSearch(e.target.value);
+                    setGlobalSearchOpen(true);
+                  }}
+                  placeholder={t('নাম, NID, ফোন বা কার্ড নম্বর খুঁজুন...', 'Search name, NID, phone or card...')}
+                  className="w-full h-8 rounded-full border border-cyan-400/35 bg-[#0A1A42]/95 pl-8 pr-[76px] py-1 text-xs text-white placeholder:text-slate-400 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] focus:border-cyan-300 focus:outline-none"
                 />
+                {globalSearch && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setGlobalSearch('');
+                      setGlobalSearchOpen(false);
+                    }}
+                    aria-label="সার্চ মুছুন"
+                    className="absolute right-[54px] top-1/2 -translate-y-1/2 flex h-5 w-5 items-center justify-center rounded-full text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  className="absolute right-1 top-1/2 -translate-y-1/2 inline-flex h-6 items-center gap-1 rounded-full bg-cyan-500/90 hover:bg-cyan-400 px-2.5 text-[11px] font-bold text-[#041029] transition cursor-pointer"
+                >
+                  <span>{t('সার্চ', 'Go')}</span>
+                </button>
+
+                {globalSearchOpen && globalSearch.trim().length > 0 && (
+                  <div className="absolute left-0 right-0 top-full mt-1.5 z-50 overflow-hidden rounded-2xl border border-cyan-400/40 bg-[#071538]/98 shadow-[0_18px_45px_rgba(2,8,28,0.85)] backdrop-blur-xl">
+                    <div className="flex items-center justify-between border-b border-sky-400/20 px-3 py-1.5 text-[11px] text-cyan-200">
+                      <span>
+                        তাৎক্ষণিক ফলাফল: <strong>{globalSearchMatches.length}</strong> জন
+                        {matchAndRankBeneficiaries(beneficiaries, globalSearch).length > 8
+                          ? ` (মোট ${matchAndRankBeneficiaries(beneficiaries, globalSearch).length})`
+                          : ''}
+                      </span>
+                      <span className="text-[10px] text-slate-400">Enter / সার্চ চাপুন</span>
+                    </div>
+                    {globalSearchMatches.length === 0 ? (
+                      <div className="px-3 py-3 text-center text-xs text-slate-400">
+                        “{globalSearch.trim()}” দিয়ে কোনো গ্রাহক পাওয়া যায়নি
+                      </div>
+                    ) : (
+                      <div className="max-h-72 overflow-y-auto divide-y divide-sky-400/10">
+                        {globalSearchMatches.slice(0, 6).map((b) => {
+                          const statusBadge = b.isSuspended
+                            ? { label: 'স্থগিত', cls: 'bg-rose-500/20 text-rose-200 border-rose-400/35' }
+                            : b.status === 'approved'
+                              ? { label: 'অনুমোদিত', cls: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/35' }
+                              : b.status === 'rejected'
+                                ? { label: 'বাতিল', cls: 'bg-rose-500/20 text-rose-200 border-rose-400/35' }
+                                : { label: 'অপেক্ষমাণ', cls: 'bg-amber-500/20 text-amber-200 border-amber-400/35' };
+                          return (
+                            <button
+                              key={b.nidNumber}
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => {
+                                setSearchQuery(b.nidNumber);
+                                setGlobalSearch(b.cardNumber || b.nidNumber);
+                                setBenSearchCommitted(true);
+                                setBenSearchDropdownOpen(false);
+                                setGlobalSearchOpen(false);
+                                setStatusFilter('all');
+                                onTabChange('beneficiaries');
+                              }}
+                              className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left hover:bg-cyan-500/15 transition cursor-pointer"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate text-xs font-semibold text-white">
+                                  {b.name}
+                                </p>
+                                <p className="truncate text-[10px] text-slate-300">
+                                  কার্ড: {b.cardNumber || '—'} • NID: {b.nidNumber} • {b.phone}
+                                  {b.ward ? ` • ওয়ার্ড ${b.ward}` : ''}
+                                </p>
+                              </div>
+                              <span
+                                className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${statusBadge.cls}`}
+                              >
+                                {statusBadge.label}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <button
+                      type="submit"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setSearchQuery(globalSearch.trim());
+                        setBenSearchCommitted(true);
+                        setBenSearchDropdownOpen(false);
+                        setGlobalSearchOpen(false);
+                        setStatusFilter('all');
+                        onTabChange('beneficiaries');
+                      }}
+                      className="flex w-full items-center justify-center gap-1.5 border-t border-cyan-400/25 bg-cyan-500/15 px-3 py-2 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+                    >
+                      <Search className="h-3 w-3" />
+                      <span>সকল ফলাফল দেখুন (সার্চ করুন)</span>
+                    </button>
+                  </div>
+                )}
               </form>
             </div>
 
@@ -2674,7 +3119,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 
               <button
                 type="button"
-                onClick={() => setLang((prev) => (prev === 'bn' ? 'en' : 'bn'))}
+                onClick={toggleLang}
                 className="hidden sm:inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-400/35 bg-[#0C2244] px-2.5 py-1 text-xs font-medium text-slate-100 hover:bg-emerald-900/40 cursor-pointer"
               >
                 <Globe className="h-3.5 w-3.5 text-emerald-400" />
@@ -3430,6 +3875,10 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               beneficiaries={beneficiaries}
               distributions={distributions}
               products={products}
+              beneficiaryLimits={beneficiaryLimits}
+              beneficiaryUsage={beneficiaryUsage}
+              monthlyFrequency={settings.monthlyFrequency}
+              onRefreshInventory={onRefreshInventory}
               smsGatewayEnabled={settings.smsGatewayEnabled}
               smsProviderName={settings.smsProviderName}
               staffEmail={staffEmail}
@@ -3444,6 +3893,52 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           {/* ========================================================== */}
           {(activeTab === 'beneficiaries' || activeTab === 'requests') && (
             <div className="space-y-5">
+              {activeTab === 'beneficiaries' && (
+                <div className="glass-card-3d inline-flex flex-wrap items-center gap-1 rounded-xl p-1">
+                  <button
+                    type="button"
+                    onClick={() => setBenSubView('list')}
+                    className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                      benSubView === 'list'
+                        ? 'btn-3d-blue text-white'
+                        : 'text-slate-300 hover:bg-white/5'
+                    }`}
+                  >
+                    সকল গ্রাহক ({beneficiaries.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBenSubView('limits')}
+                    className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                      benSubView === 'limits'
+                        ? 'btn-3d-emerald text-white'
+                        : 'text-slate-300 hover:bg-white/5'
+                    }`}
+                  >
+                    গ্রাহক লিমিট ও স্পেশাল কোটা
+                  </button>
+                </div>
+              )}
+
+              {activeTab === 'beneficiaries' && benSubView === 'limits' ? (
+                <BeneficiaryLimitManagerPanel
+                  actorRole="admin"
+                  actorEmail={staffEmail}
+                  beneficiaries={beneficiaries}
+                  products={products}
+                  schedules={schedules}
+                  distributions={distributions}
+                  beneficiaryLimits={beneficiaryLimits}
+                  beneficiaryUsage={beneficiaryUsage}
+                  monthlyFrequency={settings.monthlyFrequency}
+                  onRefreshInventory={() => {
+                    onRefreshInventory?.();
+                    onRefreshAuditLogs?.();
+                  }}
+                  onNotify={(_type, text) => showSuccess(text)}
+                />
+              ) : (
+                <>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="glass-card-3d flex flex-wrap items-center gap-1 rounded-xl p-1">
                   {[
@@ -3717,16 +4212,134 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 items-start">
                 {/* Left Column: Search + Ward/Center Filter Chip + Left-Action Beneficiary Cards */}
                 <div className="lg:col-span-7 space-y-3">
-                  <div className="relative">
-                    <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-sky-300" />
-                    <input
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="নাম, NID নম্বর, ফোন, ওয়ার্ড বা কেন্দ্র দিয়ে খুঁজুন..."
-                      className={`${darkInput} pl-10`}
-                    />
-                  </div>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      setBenSearchCommitted(true);
+                      setBenSearchDropdownOpen(false);
+                    }}
+                    className="relative"
+                  >
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <div className="relative flex-1">
+                        <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-sky-300" />
+                        <input
+                          type="text"
+                          value={searchQuery}
+                          onFocus={() => {
+                            if (searchQuery.trim() && !benSearchCommitted) {
+                              setBenSearchDropdownOpen(true);
+                            }
+                          }}
+                          onBlur={() => setTimeout(() => setBenSearchDropdownOpen(false), 160)}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setSearchQuery(val);
+                            setBenSearchCommitted(false);
+                            setBenSearchDropdownOpen(val.trim().length > 0);
+                          }}
+                          placeholder="কার্ড/আইডি, নাম, NID, ফোন, ওয়ার্ড বা কেন্দ্র লিখুন (বাংলা/ইংরেজি)..."
+                          className={`${darkInput} pl-10 pr-9`}
+                        />
+                        {searchQuery && (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              setSearchQuery('');
+                              setBenSearchCommitted(false);
+                              setBenSearchDropdownOpen(false);
+                            }}
+                            aria-label="সার্চ মুছুন"
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 flex h-6 w-6 items-center justify-center rounded-lg text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      <button
+                        type="submit"
+                        className="btn-3d-blue inline-flex min-h-[42px] shrink-0 items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                      >
+                        <Search className="h-3.5 w-3.5" />
+                        <span>সার্চ করুন</span>
+                      </button>
+                    </div>
+
+                    {benSearchDropdownOpen && !benSearchCommitted && searchQuery.trim().length > 0 && filteredBeneficiaries.length > 0 && (
+                      <div className="absolute left-0 right-0 top-full mt-1.5 z-30 overflow-hidden rounded-xl border border-sky-400/40 bg-[#07163B]/98 shadow-[0_14px_36px_rgba(2,8,28,0.85)] backdrop-blur-xl">
+                        <div className="flex items-center justify-between border-b border-sky-400/20 px-3 py-1.5 text-[11px] text-sky-200">
+                          <span>সম্ভাব্য মিল ({filteredBeneficiaries.length} জন) — নির্বাচন করুন বা ‘সার্চ করুন’ চাপুন</span>
+                        </div>
+                        <div className="max-h-56 overflow-y-auto divide-y divide-sky-400/10">
+                          {filteredBeneficiaries.slice(0, 6).map((b) => (
+                            <button
+                              key={b.nidNumber}
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => {
+                                setSearchQuery(b.cardNumber || b.nidNumber);
+                                setBenSearchCommitted(true);
+                                setBenSearchDropdownOpen(false);
+                              }}
+                              className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left hover:bg-sky-500/15 transition cursor-pointer"
+                            >
+                              <div className="min-w-0">
+                                <p className="truncate text-xs font-semibold text-white">{b.name}</p>
+                                <p className="truncate text-[11px] text-slate-300">
+                                  কার্ড: {b.cardNumber || '—'} • NID: {b.nidNumber} • ফোন: {b.phone}
+                                </p>
+                              </div>
+                              <span className="shrink-0 rounded-md border border-cyan-400/35 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-semibold text-cyan-200">
+                                দেখুন
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </form>
+
+                  {searchQuery.trim().length > 0 && (
+                    <div
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                        benSearchCommitted
+                          ? 'border-cyan-400/55 bg-cyan-500/15 text-cyan-100'
+                          : 'border-sky-400/30 bg-[#0A1C47]/80 text-sky-100'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        {benSearchCommitted ? (
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
+                        ) : (
+                          <Search className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                        )}
+                        <span className="truncate">
+                          {benSearchCommitted ? (
+                            <>
+                              চূড়ান্ত ফলাফল: <strong>{filteredBeneficiaries.length}</strong> জন গ্রাহক পাওয়া গেছে (“{searchQuery.trim()}”)
+                            </>
+                          ) : (
+                            <>
+                              তাৎক্ষণিক সার্চ: <strong>{filteredBeneficiaries.length}</strong> জন মিলছে — চূড়ান্ত করতে <strong>‘সার্চ করুন’</strong> চাপুন
+                            </>
+                          )}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery('');
+                          setBenSearchCommitted(false);
+                          setBenSearchDropdownOpen(false);
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/20 bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/20 cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                        <span>{benSearchCommitted ? 'সব দেখুন / রিসেট' : 'রিসেট'}</span>
+                      </button>
+                    </div>
+                  )}
 
                   {(selectedWardFilter || selectedCenterFilter) && (
                     <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -4077,6 +4690,26 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   </div>
                 </div>
               </div>
+
+              {activeTab === 'requests' && (
+                <div className="pt-2">
+                  <StaffCitizenRequestsPanel
+                    actorRole="admin"
+                    staffEmail={staffEmail}
+                    supportTickets={supportTickets}
+                    profileChangeRequests={profileChangeRequests}
+                    subAdmins={subAdmins}
+                    onChanged={(msg) => {
+                      onRefreshWorkflow?.();
+                      onRefreshAuditLogs?.();
+                      setFeedbackBanner(msg);
+                      setTimeout(() => setFeedbackBanner(null), 4500);
+                    }}
+                  />
+                </div>
+              )}
+                </>
+              )}
             </div>
           )}
 
@@ -4085,6 +4718,48 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           {/* ========================================================== */}
           {activeTab === 'products' && (
             <div className="space-y-6">
+              <div className="glass-card-3d inline-flex flex-wrap items-center gap-1 rounded-xl p-1">
+                <button
+                  type="button"
+                  onClick={() => setProdSubView('catalog')}
+                  className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                    prodSubView === 'catalog'
+                      ? 'btn-3d-blue text-white'
+                      : 'text-slate-300 hover:bg-white/5'
+                  }`}
+                >
+                  পণ্য ও মূল্য তালিকা ({products.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setProdSubView('inventory')}
+                  className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                    prodSubView === 'inventory'
+                      ? 'btn-3d-emerald text-white'
+                      : 'text-slate-300 hover:bg-white/5'
+                  }`}
+                >
+                  স্টক ও ইনভেন্টরি সিস্টেম
+                </button>
+              </div>
+
+              {prodSubView === 'inventory' ? (
+                <StockManagementPanel
+                  actorRole={isAdmin ? 'admin' : 'sub_admin'}
+                  actorEmail={staffEmail}
+                  products={products}
+                  stockLogs={stockLogs}
+                  schedules={schedules}
+                  distributions={distributions}
+                  onRefreshInventory={() => {
+                    onRefreshInventory?.();
+                    onRefreshAuditLogs?.();
+                  }}
+                  onOpenScanner={() => onTabChange('scanner')}
+                  onNotify={(_type, text) => showSuccess(text)}
+                />
+              ) : (
+                <>
               {/* Warehouse Stock Summary Strip */}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div className="glass-card-cyan rounded-2xl p-4">
@@ -4488,6 +5163,8 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   </div>
                 </div>
               </div>
+                </>
+              )}
             </div>
           )}
 
@@ -4748,6 +5425,16 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                                   বিতরণ সম্পন্ন
                                 </span>
                               )}
+                              {sch.rescheduledFromId && (
+                                <span className="rounded-md border border-cyan-400/45 bg-cyan-500/20 px-2 py-0.5 text-[10px] font-bold text-cyan-200">
+                                  পুনঃনির্ধারিত
+                                </span>
+                              )}
+                              {sch.reservedStock && sch.reservedStock.length > 0 && !sch.reservationReleased && sch.status !== 'cancelled' && (
+                                <span className="rounded-md border border-violet-400/45 bg-violet-500/20 px-2 py-0.5 text-[10px] font-bold text-violet-200">
+                                  স্টক রিজার্ভকৃত{sch.expectedBeneficiaries ? ` (${sch.expectedBeneficiaries} জন)` : ''}
+                                </span>
+                              )}
                             </div>
                             <p className="mt-0.5 text-xs text-sky-200/80">
                               {sch.distributionDate} · {sch.dayName} · {sch.timeRange}
@@ -4762,10 +5449,27 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                                   : sch.location}
                               </span>
                             </p>
-                            {sch.status === 'cancelled' && sch.cancellationReason && (
-                              <p className="mt-1 text-xs text-rose-300">
-                                বাতিলের কারণ: {sch.cancellationReason}
-                              </p>
+                            {sch.status === 'cancelled' && (sch.cancellationReason || sch.cancellationCategory || sch.cancellationDetails) && (
+                              <div className="mt-1.5 rounded-lg border border-rose-400/35 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-200 space-y-0.5">
+                                {sch.cancellationCategory && (
+                                  <span className="inline-block rounded bg-rose-500/25 px-1.5 py-0.5 text-[10px] font-bold text-rose-100">
+                                    {CANCELLATION_REASON_LABELS[sch.cancellationCategory]}
+                                  </span>
+                                )}
+                                {sch.cancellationReason && (
+                                  <p>বাতিলের কারণ: {sch.cancellationReason}</p>
+                                )}
+                                {sch.cancellationDetails && (
+                                  <p className="text-[11px] text-rose-200/80">{sch.cancellationDetails}</p>
+                                )}
+                              </div>
+                            )}
+                            {sch.status === 'cancelled' && sch.rescheduledDate && (
+                              <div className="mt-1.5 rounded-lg border border-cyan-400/40 bg-cyan-500/15 px-2.5 py-1.5 text-[11px] text-cyan-100">
+                                <strong>নতুন নির্ধারিত তারিখ:</strong> {sch.rescheduledDate}
+                                {sch.rescheduledTimeRange ? ` · ${sch.rescheduledTimeRange}` : ''}
+                                {sch.rescheduledLocation ? ` · ${sch.rescheduledLocation}` : ''}
+                              </div>
                             )}
                           </div>
 
@@ -4840,11 +5544,36 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                                     <span>সম্পন্ন</span>
                                   </button>
                                 )}
+                                {sch.status !== 'completed' &&
+                                  !(sch.reservedStock && sch.reservedStock.length > 0 && !sch.reservationReleased) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setReserveTarget(sch);
+                                        setReserveCount(
+                                          String(
+                                            Math.max(
+                                              1,
+                                              sch.expectedBeneficiaries || approvedCount || 50
+                                            )
+                                          )
+                                        );
+                                        setReserveError(null);
+                                      }}
+                                      className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-violet-400/40 bg-violet-500/15 px-3 py-2 text-xs font-semibold text-violet-200 hover:bg-violet-500/25 cursor-pointer"
+                                    >
+                                      <BoxesIcon className="h-3.5 w-3.5" />
+                                      <span>স্টক রিজার্ভ</span>
+                                    </button>
+                                  )}
                                 <button
                                   type="button"
                                   onClick={() => {
                                     setCancelScheduleTarget(sch);
+                                    setCancelScheduleCategory('administrative');
                                     setCancelScheduleReason('');
+                                    setCancelScheduleDetails('');
+                                    setCancelAutoReleaseStock(true);
                                   }}
                                   className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-rose-400/40 bg-rose-500/15 px-3 py-2 text-xs font-semibold text-rose-200 hover:bg-rose-500/25 cursor-pointer"
                                 >
@@ -4852,6 +5581,16 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                                   <span>বাতিল</span>
                                 </button>
                               </>
+                            )}
+                            {isAdmin && sch.status === 'cancelled' && (
+                              <button
+                                type="button"
+                                onClick={() => openRescheduleModal(sch)}
+                                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-cyan-400/45 bg-cyan-500/15 px-3 py-2 text-xs font-semibold text-cyan-100 hover:bg-cyan-500/25 cursor-pointer"
+                              >
+                                <CalendarPlusIcon className="h-3.5 w-3.5" />
+                                <span>{sch.rescheduledDate ? 'পুনরায় রিসিডিউল' : 'রিসিডিউল'}</span>
+                              </button>
                             )}
                             {sch.status !== 'cancelled' && (
                               <button
@@ -4867,7 +5606,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                                 </span>
                               </button>
                             )}
-                            {isAdmin && (
+                            {isAdmin && sch.status !== 'cancelled' && (
                               <button
                                 type="button"
                                 onClick={() => handleDeleteSchedule(sch.id)}
@@ -4883,6 +5622,15 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     );
                   })
                 )}
+
+                <CancellationHistoryPanel
+                  schedules={schedules}
+                  distributions={distributions}
+                  actorRole={isAdmin ? 'admin' : 'sub_admin'}
+                  releasingId={releasingScheduleId}
+                  onReschedule={isAdmin ? openRescheduleModal : undefined}
+                  onReleaseReservation={isAdmin ? handleManualReleaseReservation : undefined}
+                />
               </div>
             </div>
           )}
@@ -4967,25 +5715,41 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                           </button>
                         )}
                       </div>
-                      <input
-                        type="text"
-                        value={customNotifUserSearch}
-                        onChange={(e) => setCustomNotifUserSearch(e.target.value)}
-                        placeholder="নাম, NID বা ওয়ার্ড লিখুন..."
-                        className="w-full rounded-lg border border-slate-700 bg-[#0A183D] px-2.5 py-1.5 text-xs text-white placeholder:text-slate-400"
-                      />
+                      <div className="flex items-center gap-1.5">
+                        <div className="relative flex-1">
+                          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-cyan-300" />
+                          <input
+                            type="text"
+                            value={customNotifUserSearch}
+                            onChange={(e) => setCustomNotifUserSearch(e.target.value)}
+                            placeholder="কার্ড/আইডি, নাম, NID, ফোন বা ওয়ার্ড লিখুন..."
+                            className="w-full rounded-lg border border-slate-700 bg-[#0A183D] pl-8 pr-7 py-1.5 text-xs text-white placeholder:text-slate-400 focus:border-cyan-400 focus:outline-none"
+                          />
+                          {customNotifUserSearch && (
+                            <button
+                              type="button"
+                              onClick={() => setCustomNotifUserSearch('')}
+                              aria-label="মুছুন"
+                              className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setCustomNotifUserSearch((prev) => prev.trim())}
+                          className="inline-flex h-[30px] shrink-0 items-center gap-1 rounded-lg border border-cyan-400/45 bg-cyan-500/20 px-2.5 text-[11px] font-semibold text-cyan-100 hover:bg-cyan-500/30 cursor-pointer"
+                        >
+                          <Search className="h-3 w-3" />
+                          <span>সার্চ</span>
+                        </button>
+                      </div>
                       <div className="max-h-36 overflow-y-auto divide-y divide-slate-800">
-                        {beneficiaries
-                          .filter((b) => {
-                            if (!b.ownerEmail) return false;
-                            const q = customNotifUserSearch.trim().toLowerCase();
-                            if (!q) return true;
-                            return (
-                              b.name.toLowerCase().includes(q) ||
-                              b.nidNumber.includes(q) ||
-                              (b.ward || '').toLowerCase().includes(q)
-                            );
-                          })
+                        {matchAndRankBeneficiaries(
+                          beneficiaries.filter((b) => Boolean(b.ownerEmail)),
+                          customNotifUserSearch
+                        )
                           .slice(0, 50)
                           .map((b) => {
                             const checked = customNotifSelectedEmails.includes(b.ownerEmail);
@@ -5366,6 +6130,24 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   )}
                 </div>
               </div>
+
+              {/* Feature 06: Official 16-Report PDF & Excel (.xlsx) Export Center */}
+              <ReportExportCenterPanel
+                actorRole={isAdmin ? 'admin' : 'sub_admin'}
+                actorEmail={staffEmail}
+                settings={settings}
+                beneficiaries={beneficiaries}
+                products={products}
+                schedules={schedules}
+                distributions={distributions}
+                stockLogs={stockLogs}
+                beneficiaryLimits={beneficiaryLimits}
+                beneficiaryUsage={beneficiaryUsage}
+                supportTickets={supportTickets}
+                subAdmins={subAdmins}
+                auditLogs={auditLogs}
+                onNotify={showSuccess}
+              />
 
               {/* Extended Admin Reports (1.9): Users CSV, Daily, QR Attendance, Products, Sub-Admin Activity */}
               <AdminExtraReportsPanel
@@ -6041,6 +6823,9 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                             ['canEditBeneficiary', 'গ্রাহক তথ্য ও ছবি এডিট'],
                             ['canScanQr', 'QR স্ক্যান ও বিতরণ কনফার্ম'],
                             ['canSendNotifications', 'নোটিফিকেশন প্রেরণ'],
+                            ['canManageComplaints', 'অভিযোগ ব্যবস্থাপনা ও সমাধান রিপোর্ট'],
+                            ['canExportReports', 'রিপোর্ট এক্সপোর্ট (PDF ও Excel)'],
+                            ['canViewSecurityAlerts', 'নিরাপত্তা ও ফ্রড অ্যালার্ট পর্যবেক্ষণ'],
                             ['canManageScheduleLock', 'সময়সূচি লক/আনলক (ডিফল্ট বন্ধ)'],
                           ] as Array<[keyof SubAdminPermissions, string]>
                         ).map(([key, label]) => (
@@ -6449,7 +7234,39 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   </div>
                 </div>
 
-                {/* Security, RBAC, Session, Audit Log & JSON Backup/Recovery (1.10) */}
+                {/* Feature 10: Human-Review-First Fraud Detection & Suspicious Activity Monitoring */}
+                <FraudDetectionPanel
+                  actorRole="admin"
+                  actorEmail={staffEmail}
+                  settings={settings}
+                  beneficiaries={beneficiaries}
+                  distributions={distributions}
+                  stockLogs={stockLogs}
+                  beneficiaryLimits={beneficiaryLimits}
+                  products={products}
+                  auditLogs={auditLogs}
+                  fraudAlerts={fraudAlerts}
+                  onRefreshAlerts={onRefreshSecurityData}
+                  onSuspendBeneficiary={async (nid, reason) => {
+                    await updateDoc(doc(db, 'beneficiaries', nid), {
+                      isSuspended: true,
+                      suspensionReason: reason.slice(0, 300),
+                      updatedAt: serverTimestamp(),
+                    });
+                    await recordAuditLog({
+                      category: 'user_management',
+                      action: 'ফ্রড পর্যালোচনায় গ্রাহক অ্যাকাউন্ট স্থগিত',
+                      details: `কারণ: ${reason}`,
+                      actorEmail: staffEmail,
+                      actorRole: 'admin',
+                      targetId: nid,
+                    });
+                    onRefreshAuditLogs?.();
+                  }}
+                  onNotify={showSuccess}
+                />
+
+                {/* Security, RBAC, Session, Audit Log & Scheduled Backup/Recovery (Features 08 & 09) */}
                 <SecurityAuditBackupPanel
                   staffEmail={staffEmail}
                   settings={settings}
@@ -6460,6 +7277,11 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   expenses={expenses}
                   subAdmins={subAdmins}
                   auditLogs={auditLogs}
+                  supportTickets={supportTickets}
+                  beneficiaryLimits={beneficiaryLimits}
+                  backupHistory={backupHistory}
+                  onRefreshBackupHistory={onRefreshSecurityData}
+                  onRefreshAuditLogs={onRefreshAuditLogs}
                   onLogout={onLogout}
                   onNotice={showSuccess}
                 />
@@ -6887,7 +7709,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         </div>
       )}
 
-      {/* Cancel Distribution Schedule Modal (1.5) */}
+      {/* Cancel Distribution Schedule Modal (Feature 04) */}
       {cancelScheduleTarget && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
@@ -6896,27 +7718,98 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         >
           <form
             onSubmit={handleCancelScheduleSubmit}
-            className="glass-card-3d w-full max-w-md rounded-2xl p-6 space-y-4 shadow-2xl"
+            className="glass-card-3d w-full max-w-lg rounded-2xl p-6 space-y-4 shadow-2xl border border-rose-500/35"
           >
-            <h3 className="text-base font-bold text-white">বিতরণ সময়সূচি বাতিল করুন</h3>
-            <p className="text-xs text-slate-300">
-              সময়সূচি: {cancelScheduleTarget.title} ({cancelScheduleTarget.distributionDate})। বাতিল করলে এটি স্থায়ীভাবে লক হবে এবং সকল গ্রাহককে বিজ্ঞপ্তি পাঠানো হবে।
-            </p>
-            <textarea
-              required
-              maxLength={300}
-              rows={3}
-              value={cancelScheduleReason}
-              onChange={(e) => setCancelScheduleReason(e.target.value)}
-              placeholder="বাতিলের কারণ লিখুন (যেমন: দুর্যোগপূর্ণ আবহাওয়া / সরবরাহ বিলম্ব)..."
-              className="w-full rounded-xl border border-rose-400/35 bg-[#061028] p-3 text-sm text-white focus:border-rose-400 focus:outline-none"
-            />
+            <div>
+              <h3 className="text-base font-bold text-white">বিতরণ সময়সূচি বাতিল করুন</h3>
+              <p className="mt-1 text-xs text-slate-300">
+                সময়সূচি: <strong className="text-white">{cancelScheduleTarget.title}</strong> ({cancelScheduleTarget.distributionDate})। বাতিল করলে QR স্ক্যান স্থায়ীভাবে বন্ধ হবে এবং সংশ্লিষ্ট সকল গ্রাহক ও সাব-অ্যাডমিনকে বিজ্ঞপ্তি পাঠানো হবে।
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-rose-200 mb-1">
+                বাতিলের কারণের ধরন *
+              </label>
+              <select
+                value={cancelScheduleCategory}
+                onChange={(e) =>
+                  setCancelScheduleCategory(e.target.value as CancellationReasonCategory)
+                }
+                className="w-full rounded-xl border border-rose-400/35 bg-[#061028] px-3 py-2.5 text-sm text-white focus:border-rose-400 focus:outline-none"
+              >
+                {(Object.keys(CANCELLATION_REASON_LABELS) as CancellationReasonCategory[]).map(
+                  (key) => (
+                    <option key={key} value={key}>
+                      {CANCELLATION_REASON_LABELS[key]}
+                    </option>
+                  )
+                )}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-rose-200 mb-1">
+                সংক্ষিপ্ত কারণ *
+              </label>
+              <textarea
+                required
+                maxLength={300}
+                rows={2}
+                value={cancelScheduleReason}
+                onChange={(e) => setCancelScheduleReason(e.target.value)}
+                placeholder="যেমন: ভারী বর্ষণ ও জলাবদ্ধতার কারণে আজকের বিতরণ স্থগিত করা হলো..."
+                className="w-full rounded-xl border border-rose-400/35 bg-[#061028] p-3 text-sm text-white focus:border-rose-400 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                বিস্তারিত নির্দেশনা (ঐচ্ছিক)
+              </label>
+              <textarea
+                maxLength={600}
+                rows={2}
+                value={cancelScheduleDetails}
+                onChange={(e) => setCancelScheduleDetails(e.target.value)}
+                placeholder="গ্রাহকদের জন্য অতিরিক্ত নির্দেশনা (যদি থাকে)..."
+                className="w-full rounded-xl border border-slate-700 bg-[#061028] p-3 text-xs text-white focus:border-cyan-400 focus:outline-none"
+              />
+            </div>
+
+            {Boolean(
+              cancelScheduleTarget.reservedStock &&
+                cancelScheduleTarget.reservedStock.length > 0 &&
+                !cancelScheduleTarget.reservationReleased
+            ) && (
+              <label className="flex items-start gap-2 rounded-xl border border-violet-400/35 bg-violet-500/10 p-3 text-xs text-violet-100 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={cancelAutoReleaseStock}
+                  onChange={(e) => setCancelAutoReleaseStock(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-slate-800 text-violet-500"
+                />
+                <span>
+                  এই সময়সূচির জন্য রিজার্ভকৃত স্টক ({cancelScheduleTarget.reservedStock?.length}টি পণ্য) স্বয়ংক্রিয়ভাবে মুক্ত করে ফ্রি স্টকে ফেরত নিন।
+                </span>
+              </label>
+            )}
+
+            <div className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-200">
+              সুরক্ষা নোট: এই সময়সূচির আওতায় ইতিমধ্যে সম্পন্ন হওয়া{' '}
+              <strong className="font-mono">
+                {distributions.filter((d) => d.scheduleId === cancelScheduleTarget.id).length}
+              </strong>
+              টি বিতরণ রেকর্ড অপরিবর্তিত ও সংরক্ষিত থাকবে (মুছে ফেলা হবে না)।
+            </div>
+
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => {
                   setCancelScheduleTarget(null);
                   setCancelScheduleReason('');
+                  setCancelScheduleDetails('');
                 }}
                 className="min-h-[40px] rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 cursor-pointer"
               >
@@ -6928,6 +7821,155 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                 className="min-h-[40px] rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500 cursor-pointer disabled:opacity-60"
               >
                 {cancelScheduleSaving ? 'বাতিল হচ্ছে...' : 'বাতিল ও বিজ্ঞপ্তি পাঠান'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Reschedule Cancelled Distribution Modal (Feature 04) */}
+      {rescheduleTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleRescheduleSubmit}
+            className="glass-card-3d w-full max-w-md rounded-2xl p-6 space-y-4 shadow-2xl border border-cyan-400/35"
+          >
+            <div>
+              <h3 className="text-base font-bold text-white">নতুন তারিখে রিসিডিউল করুন</h3>
+              <p className="mt-1 text-xs text-slate-300">
+                বাতিলকৃত: <strong className="text-white">{rescheduleTarget.title}</strong> ({rescheduleTarget.distributionDate})। নতুন একটি সংযুক্ত সময়সূচি তৈরি হয়ে গ্রাহক ও সাব-অ্যাডমিনদের নোটিফিকেশন যাবে।
+              </p>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-cyan-200 mb-1">নতুন তারিখ *</label>
+                <input
+                  type="date"
+                  required
+                  value={rescheduleDate}
+                  onChange={(e) => setRescheduleDate(e.target.value)}
+                  className={`font-mono ${darkInput}`}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-cyan-200 mb-1">নতুন সময়সীমা *</label>
+                <input
+                  type="text"
+                  required
+                  maxLength={80}
+                  value={rescheduleTimeRange}
+                  onChange={(e) => setRescheduleTimeRange(e.target.value)}
+                  className={darkInput}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-cyan-200 mb-1">বিতরণের স্থান *</label>
+                <input
+                  type="text"
+                  required
+                  maxLength={180}
+                  value={rescheduleLocation}
+                  onChange={(e) => setRescheduleLocation(e.target.value)}
+                  className={darkInput}
+                />
+              </div>
+            </div>
+            {rescheduleError && (
+              <p className="rounded-xl border border-rose-400/40 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
+                {rescheduleError}
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRescheduleTarget(null)}
+                className="min-h-[40px] rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="submit"
+                disabled={rescheduleSaving}
+                className="btn-3d-emerald min-h-[40px] rounded-xl px-4 py-2 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+              >
+                {rescheduleSaving ? 'সংরক্ষণ হচ্ছে...' : 'রিসিডিউল ও নোটিফাই করুন'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Reserve Stock for Schedule Modal (Feature 01 & 04) */}
+      {reserveTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleReserveStockSubmit}
+            className="glass-card-3d w-full max-w-md rounded-2xl p-6 space-y-4 shadow-2xl border border-violet-400/35"
+          >
+            <div>
+              <h3 className="text-base font-bold text-white">বিতরণের জন্য স্টক রিজার্ভ করুন</h3>
+              <p className="mt-1 text-xs text-slate-300">
+                সময়সূচি: <strong className="text-white">{reserveTarget.title}</strong> ({reserveTarget.distributionDate})। সম্ভাব্য গ্রাহক সংখ্যার ভিত্তিতে প্রয়োজনীয় পণ্য রিজার্ভ থাকবে; কর্মসূচি বাতিল হলে স্বয়ংক্রিয়ভাবে মুক্ত হবে।
+              </p>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-violet-200 mb-1">
+                সম্ভাব্য গ্রাহকের সংখ্যা *
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={50000}
+                required
+                value={reserveCount}
+                onChange={(e) => setReserveCount(e.target.value)}
+                className={`font-mono ${darkInput}`}
+              />
+            </div>
+            {reserveTarget.items.length > 0 && Number(reserveCount) > 0 && (
+              <div className="rounded-xl border border-violet-400/25 bg-[#061028] p-3 text-xs space-y-1 text-slate-200">
+                <p className="text-[11px] font-bold text-violet-200 mb-1">প্রয়োজনীয় রিজার্ভ হিসাব:</p>
+                {reserveTarget.items.map((it) => {
+                  const perUser = it.quantity && it.quantity > 0 ? it.quantity : 1;
+                  const need = Math.round(perUser * Number(reserveCount) * 100) / 100;
+                  return (
+                    <div key={it.productId} className="flex justify-between">
+                      <span>{it.name}</span>
+                      <span className="font-mono text-violet-200">
+                        {need} {it.unit}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {reserveError && (
+              <p className="rounded-xl border border-rose-400/40 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
+                {reserveError}
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setReserveTarget(null)}
+                className="min-h-[40px] rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 cursor-pointer"
+              >
+                ফিরে যান
+              </button>
+              <button
+                type="submit"
+                disabled={reserveSaving}
+                className="min-h-[40px] rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500 cursor-pointer disabled:opacity-60"
+              >
+                {reserveSaving ? 'রিজার্ভ হচ্ছে...' : 'স্টক রিজার্ভ নিশ্চিত করুন'}
               </button>
             </div>
           </form>

@@ -29,17 +29,78 @@ const firebaseConfigPath = path.resolve(
 );
 const firebaseConfig = JSON.parse(
   fs.readFileSync(firebaseConfigPath, 'utf-8')
-) as { apiKey?: string };
+) as { apiKey?: string; projectId?: string; firestoreDatabaseId?: string };
 
 const PHONE_REGEX = /^01[0-9]{9}$/;
 const OTP_REGEX = /^[0-9]{6}$/;
+const NID_REGEX = /^[0-9]{10,17}$/;
+const DATE_REGEX = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+const SAFE_DOC_ID_REGEX = /^[A-Za-z0-9_-]{1,128}$/;
 
 interface AuthenticatedRequest extends Request {
+  authToken?: string;
   authUser?: {
     uid: string;
     email: string;
     emailVerified: boolean;
   };
+}
+
+function decodeFirestoreValue(val: unknown): unknown {
+  if (!val || typeof val !== 'object') return undefined;
+  const v = val as Record<string, unknown>;
+  if ('stringValue' in v) return String(v.stringValue ?? '');
+  if ('booleanValue' in v) return Boolean(v.booleanValue);
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return Number(v.doubleValue);
+  if ('nullValue' in v) return null;
+  if ('timestampValue' in v) return String(v.timestampValue ?? '');
+  if ('arrayValue' in v) {
+    const arr = (v.arrayValue as { values?: unknown[] })?.values;
+    return Array.isArray(arr) ? arr.map(decodeFirestoreValue) : [];
+  }
+  if ('mapValue' in v) {
+    const fields = (v.mapValue as { fields?: Record<string, unknown> })?.fields;
+    if (!fields || typeof fields !== 'object') return {};
+    const out: Record<string, unknown> = {};
+    for (const [k, inner] of Object.entries(fields)) {
+      out[k] = decodeFirestoreValue(inner);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function decodeFirestoreDoc(raw: unknown): Record<string, unknown> | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const fields = (raw as { fields?: Record<string, unknown> }).fields;
+  if (!fields || typeof fields !== 'object') return null;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(fields)) {
+    out[k] = decodeFirestoreValue(v);
+  }
+  return out;
+}
+
+async function fetchFirestoreDoc(
+  docPath: string,
+  idToken: string
+): Promise<{ status: number; data: Record<string, unknown> | null }> {
+  const projectId = firebaseConfig.projectId || '';
+  const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+  if (!projectId) return { status: 500, data: null };
+  const safePath = docPath
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents/${safePath}`;
+  const resp = await fetch(url, {
+    headers: { Authorization: `Bearer ${idToken}` },
+  });
+  if (resp.status === 404) return { status: 404, data: null };
+  if (!resp.ok) return { status: resp.status, data: null };
+  const json = await resp.json();
+  return { status: 200, data: decodeFirestoreDoc(json) };
 }
 
 interface OtpEntry {
@@ -122,6 +183,7 @@ async function requireFirebaseAuth(
       res.status(401).json({ ok: false, error: 'ব্যবহারকারী যাচাই করা যায়নি।' });
       return;
     }
+    req.authToken = idToken;
     req.authUser = {
       uid: user.localId,
       email: user.email.toLowerCase(),
@@ -170,6 +232,10 @@ async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
   app.use(express.json({ limit: '1mb' }));
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Permissions-Policy', 'camera=(self)');
+    next();
+  });
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
@@ -361,6 +427,391 @@ async function startServer() {
       failedCount,
     });
   });
+
+  // Server-side distribution eligibility & stock/limit enforcement (Features 01, 02 & 04)
+  app.post(
+    '/api/distribution/verify-eligibility',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const idToken = req.authToken || '';
+      const nidNumber = typeof req.body?.nidNumber === 'string' ? req.body.nidNumber.trim() : '';
+      const scheduleId = typeof req.body?.scheduleId === 'string' ? req.body.scheduleId.trim() : '';
+      const distributionDate =
+        typeof req.body?.distributionDate === 'string' ? req.body.distributionDate.trim() : '';
+      const monthlyFrequency = Math.max(
+        1,
+        Math.min(12, Number(req.body?.monthlyFrequency) || 2)
+      );
+
+      if (
+        !NID_REGEX.test(nidNumber) ||
+        !SAFE_DOC_ID_REGEX.test(scheduleId) ||
+        !DATE_REGEX.test(distributionDate)
+      ) {
+        res.status(400).json({
+          ok: false,
+          eligible: false,
+          source: 'firestore_server',
+          blockingReasons: ['অবৈধ NID, সময়সূচি আইডি অথবা তারিখ।'],
+        });
+        return;
+      }
+
+      const monthKey = distributionDate.slice(0, 7);
+
+      try {
+        const [benRes, schRes, dupRes, limitRes, usageRes] = await Promise.all([
+          fetchFirestoreDoc(`beneficiaries/${nidNumber}`, idToken),
+          fetchFirestoreDoc(`schedules/${scheduleId}`, idToken),
+          fetchFirestoreDoc(`distributions/${scheduleId}_${nidNumber}`, idToken),
+          fetchFirestoreDoc(`beneficiaryLimits/${nidNumber}`, idToken),
+          fetchFirestoreDoc(`beneficiaryUsage/${nidNumber}_${monthKey}`, idToken),
+        ]);
+
+        if (benRes.status === 403 || schRes.status === 403 || benRes.status === 401) {
+          res.status(403).json({
+            ok: false,
+            eligible: false,
+            source: 'firestore_server',
+            blockedCode: 'UNAUTHORIZED',
+            error: 'বিতরণ যাচাই করার জন্য অনুমোদিত স্টাফ অ্যাকাউন্ট প্রয়োজন।',
+            blockingReasons: ['বিতরণ যাচাই করার জন্য অনুমোদিত স্টাফ অ্যাকাউন্ট প্রয়োজন।'],
+          });
+          return;
+        }
+
+        if (!schRes.data) {
+          res.json({
+            ok: true,
+            eligible: false,
+            source: 'firestore_server',
+            blockedCode: 'SCHEDULE_NOT_FOUND',
+            blockingReasons: ['নির্বাচিত বিতরণ সময়সূচি ডাটাবেসে পাওয়া যায়নি।'],
+          });
+          return;
+        }
+
+        if (schRes.data.status === 'cancelled') {
+          const reason =
+            typeof schRes.data.cancellationReason === 'string' && schRes.data.cancellationReason
+              ? ` (${schRes.data.cancellationReason})`
+              : '';
+          res.json({
+            ok: true,
+            eligible: false,
+            source: 'firestore_server',
+            blockedCode: 'SCHEDULE_CANCELLED',
+            blockingReasons: [`এই বিতরণ সময়সূচিটি বাতিল করা হয়েছে${reason} — বিতরণ অনুমোদিত নয়।`],
+          });
+          return;
+        }
+
+        if (schRes.data.isLocked === true) {
+          res.json({
+            ok: true,
+            eligible: false,
+            source: 'firestore_server',
+            blockedCode: 'SCHEDULE_LOCKED',
+            blockingReasons: ['এই বিতরণ সময়সূচিটি বর্তমানে লক করা আছে।'],
+          });
+          return;
+        }
+
+        if (!benRes.data) {
+          res.json({
+            ok: true,
+            eligible: false,
+            source: 'firestore_server',
+            blockedCode: 'BENEFICIARY_NOT_FOUND',
+            blockingReasons: ['গ্রাহকের তথ্য ডাটাবেসে পাওয়া যায়নি।'],
+          });
+          return;
+        }
+
+        if (benRes.data.status !== 'approved') {
+          res.json({
+            ok: true,
+            eligible: false,
+            source: 'firestore_server',
+            blockedCode: 'BENEFICIARY_NOT_APPROVED',
+            blockingReasons: ['গ্রাহকের অ্যাকাউন্ট এখনো অনুমোদিত নয়।'],
+          });
+          return;
+        }
+
+        if (benRes.data.isSuspended === true) {
+          res.json({
+            ok: true,
+            eligible: false,
+            source: 'firestore_server',
+            blockedCode: 'BENEFICIARY_SUSPENDED',
+            blockingReasons: ['গ্রাহকের অ্যাকাউন্ট বর্তমানে স্থগিত (Suspended) রয়েছে।'],
+          });
+          return;
+        }
+
+        if (dupRes.status === 200 && dupRes.data) {
+          res.json({
+            ok: true,
+            eligible: false,
+            source: 'firestore_server',
+            blockedCode: 'DUPLICATE_DISTRIBUTION',
+            blockingReasons: ['এই গ্রাহক ইতিমধ্যে বর্তমান সময়সূচিতে পণ্য গ্রহণ করেছেন (ডুপ্লিকেট ব্লক)।'],
+          });
+          return;
+        }
+
+        const scheduleItems = Array.isArray(schRes.data.items)
+          ? (schRes.data.items as Array<Record<string, unknown>>)
+          : [];
+
+        const productDocs = new Map<string, Record<string, unknown>>();
+        await Promise.all(
+          scheduleItems.map(async (it) => {
+            const pid = typeof it.productId === 'string' ? it.productId.trim() : '';
+            if (!pid || !SAFE_DOC_ID_REGEX.test(pid)) return;
+            const pRes = await fetchFirestoreDoc(`products/${pid}`, idToken);
+            if (pRes.status === 200 && pRes.data) {
+              productDocs.set(pid, pRes.data);
+            }
+          })
+        );
+
+        // Merge received quantities for YYYY-MM from beneficiaryUsage + Firestore distributions query + client floor
+        const receivedMap: Record<string, number> = {};
+        const usageMap =
+          usageRes.status === 200 &&
+          usageRes.data &&
+          typeof usageRes.data.receivedByProduct === 'object' &&
+          usageRes.data.receivedByProduct
+            ? (usageRes.data.receivedByProduct as Record<string, unknown>)
+            : {};
+        for (const [pid, v] of Object.entries(usageMap)) {
+          const n = Number(v);
+          if (Number.isFinite(n) && n > 0) receivedMap[pid] = n;
+        }
+
+        // Also query distributions for this nidNumber so legacy deliveries without usage ledger count
+        const projectId = firebaseConfig.projectId || '';
+        const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+        if (projectId) {
+          try {
+            const qResp = await fetch(
+              `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents:runQuery`,
+              {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${idToken}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                  structuredQuery: {
+                    from: [{ collectionId: 'distributions' }],
+                    where: {
+                      fieldFilter: {
+                        field: { fieldPath: 'nidNumber' },
+                        op: 'EQUAL',
+                        value: { stringValue: nidNumber },
+                      },
+                    },
+                    limit: 60,
+                  },
+                }),
+              }
+            );
+            if (qResp.ok) {
+              const qRows = (await qResp.json()) as Array<{ document?: unknown }>;
+              const fromDist: Record<string, number> = {};
+              const pastScheduleIds = new Set<string>();
+              const monthDists: Array<Record<string, unknown>> = [];
+
+              for (const row of qRows) {
+                const d = decodeFirestoreDoc(row.document);
+                if (!d) continue;
+                const dDate = typeof d.distributionDate === 'string' ? d.distributionDate : '';
+                if (!dDate.startsWith(monthKey)) continue;
+                monthDists.push(d);
+                if (!Array.isArray(d.deliveredItems) && typeof d.scheduleId === 'string') {
+                  pastScheduleIds.add(d.scheduleId);
+                }
+              }
+
+              const pastSchedules = new Map<string, Array<Record<string, unknown>>>();
+              await Promise.all(
+                Array.from(pastScheduleIds).map(async (sid) => {
+                  if (!SAFE_DOC_ID_REGEX.test(sid)) return;
+                  const s = await fetchFirestoreDoc(`schedules/${sid}`, idToken);
+                  if (s.status === 200 && s.data && Array.isArray(s.data.items)) {
+                    pastSchedules.set(sid, s.data.items as Array<Record<string, unknown>>);
+                  }
+                })
+              );
+
+              for (const d of monthDists) {
+                if (Array.isArray(d.deliveredItems) && d.deliveredItems.length > 0) {
+                  for (const di of d.deliveredItems as Array<Record<string, unknown>>) {
+                    const pid = String(di.productId || '');
+                    const q = Number(di.quantity || 0);
+                    if (pid && Number.isFinite(q) && q > 0) {
+                      fromDist[pid] = Math.round(((fromDist[pid] || 0) + q) * 100) / 100;
+                    }
+                  }
+                } else if (typeof d.scheduleId === 'string') {
+                  const sItems = pastSchedules.get(d.scheduleId) || [];
+                  for (const si of sItems) {
+                    const pid = String(si.productId || '');
+                    const prod = productDocs.get(pid);
+                    const q = Number(si.quantity ?? prod?.unitPerBeneficiary ?? 1);
+                    if (pid && Number.isFinite(q) && q > 0) {
+                      fromDist[pid] = Math.round(((fromDist[pid] || 0) + q) * 100) / 100;
+                    }
+                  }
+                }
+              }
+
+              for (const [pid, val] of Object.entries(fromDist)) {
+                receivedMap[pid] = Math.max(receivedMap[pid] || 0, val);
+              }
+            }
+          } catch {
+            // Non-fatal if runQuery unavailable; usage doc + floor still checked
+          }
+        }
+
+        // Only allow client hint to RAISE received count (never lower it) when external rules haven't published usage doc
+        if (req.body?.clientMonthlyReceived && typeof req.body.clientMonthlyReceived === 'object') {
+          for (const [pid, val] of Object.entries(
+            req.body.clientMonthlyReceived as Record<string, unknown>
+          )) {
+            const n = Number(val);
+            if (Number.isFinite(n) && n > 0) {
+              receivedMap[pid] = Math.max(receivedMap[pid] || 0, n);
+            }
+          }
+        }
+
+        const remoteLimitActive =
+          limitRes.status === 200 &&
+          limitRes.data &&
+          (!limitRes.data.monthKey || limitRes.data.monthKey === monthKey) &&
+          typeof limitRes.data.productLimits === 'object' &&
+          limitRes.data.productLimits
+            ? (limitRes.data.productLimits as Record<string, Record<string, unknown>>)
+            : null;
+
+        const clientOverrides =
+          !remoteLimitActive &&
+          limitRes.status === 403 &&
+          req.body?.clientLimitOverride &&
+          typeof req.body.clientLimitOverride === 'object'
+            ? (req.body.clientLimitOverride as Record<string, Record<string, unknown>>)
+            : null;
+
+        const effectiveOverrides = remoteLimitActive || clientOverrides || {};
+
+        const blockingReasons: string[] = [];
+        let blockedCode: string | undefined;
+        const rows: Array<Record<string, unknown>> = [];
+
+        for (const it of scheduleItems) {
+          const pid = String(it.productId || '');
+          const name = String(it.name || 'পণ্য');
+          const unit = String(it.unit || '');
+          const prod = productDocs.get(pid);
+          const requestedQty =
+            Math.round(Number(it.quantity ?? prod?.unitPerBeneficiary ?? 1) * 100) / 100;
+          const defaultPerDist = Math.max(
+            0.1,
+            Math.round(Number(prod?.unitPerBeneficiary ?? (requestedQty || 1)) * 100) / 100
+          );
+          const baseMonthly =
+            typeof prod?.monthlyLimit === 'number' && Number(prod.monthlyLimit) > 0
+              ? Number(prod.monthlyLimit)
+              : Math.round(defaultPerDist * monthlyFrequency * 100) / 100;
+
+          const ov = effectiveOverrides[pid];
+          const ovMonthly =
+            ov && typeof ov.monthlyLimit === 'number' && Number.isFinite(ov.monthlyLimit)
+              ? Math.max(0, Number(ov.monthlyLimit))
+              : baseMonthly;
+          const specialQuota =
+            ov && typeof ov.specialQuota === 'number' && Number.isFinite(ov.specialQuota)
+              ? Math.max(0, Number(ov.specialQuota))
+              : 0;
+          const allowedMonthly = Math.round((ovMonthly + specialQuota) * 100) / 100;
+          const perDistributionLimit =
+            ov &&
+            typeof ov.perDistributionLimit === 'number' &&
+            Number(ov.perDistributionLimit) > 0
+              ? Number(ov.perDistributionLimit)
+              : defaultPerDist;
+
+          const alreadyReceived = Math.round((receivedMap[pid] || 0) * 100) / 100;
+          const remainingBefore = Math.max(
+            0,
+            Math.round((allowedMonthly - alreadyReceived) * 100) / 100
+          );
+          const remainingAfter = Math.max(
+            0,
+            Math.round((remainingBefore - requestedQty) * 100) / 100
+          );
+
+          const availableStock =
+            prod && typeof prod.stockQuantity === 'number'
+              ? Number(prod.stockQuantity)
+              : undefined;
+
+          let itemReason: string | undefined;
+          if (typeof availableStock === 'number' && availableStock < requestedQty) {
+            itemReason = `${name}: পর্যাপ্ত স্টক নেই (উপলব্ধ ${availableStock}, প্রয়োজন ${requestedQty} ${unit})`;
+            blockingReasons.push(itemReason);
+            blockedCode = blockedCode || 'OUT_OF_STOCK';
+          } else if (alreadyReceived + requestedQty > allowedMonthly + 0.001) {
+            itemReason = `${name}: মাসিক সীমা অতিক্রম (অনুমোদিত ${allowedMonthly}, গৃহীত ${alreadyReceived}, বাকি ${remainingBefore}, প্রয়োজন ${requestedQty} ${unit})`;
+            blockingReasons.push(itemReason);
+            blockedCode = blockedCode || 'LIMIT_EXCEEDED';
+          } else if (requestedQty > perDistributionLimit + 0.001) {
+            itemReason = `${name}: প্রতি বিতরণ সীমা অতিক্রম (সর্বোচ্চ ${perDistributionLimit}, নির্ধারিত ${requestedQty} ${unit})`;
+            blockingReasons.push(itemReason);
+            blockedCode = blockedCode || 'LIMIT_EXCEEDED';
+          }
+
+          rows.push({
+            productId: pid,
+            productName: name,
+            unit,
+            allowedMonthly,
+            perDistributionLimit,
+            alreadyReceived,
+            requestedQty,
+            remainingBefore,
+            remainingAfter,
+            ...(typeof availableStock === 'number' ? { availableStock } : {}),
+            eligible: !itemReason,
+            ...(itemReason ? { reason: itemReason } : {}),
+          });
+        }
+
+        res.json({
+          ok: true,
+          eligible: blockingReasons.length === 0,
+          source: 'firestore_server',
+          ...(blockedCode ? { blockedCode } : {}),
+          blockingReasons,
+          rows,
+        });
+      } catch (err) {
+        console.error('Eligibility verify error:', err);
+        res.status(500).json({
+          ok: false,
+          eligible: false,
+          source: 'firestore_server',
+          error: 'যোগ্যতা যাচাই করতে সার্ভার ত্রুটি হয়েছে।',
+          blockingReasons: ['যোগ্যতা যাচাই করতে সার্ভার ত্রুটি হয়েছে।'],
+        });
+      }
+    }
+  );
 
   const SUPABASE_TABLES = ['beneficiaries', 'distributions', 'expenses', 'products'] as const;
   const MAX_SYNC_ROWS = 5000;
@@ -610,6 +1061,61 @@ async function startServer() {
         ok: false,
         error: err instanceof Error ? err.message : 'সুপাবেজ ডাটা সিঙ্ক ব্যর্থ হয়েছে।',
       });
+    }
+  });
+
+  // Feature 09: Server-side Admin backup policy & integrity checksum endpoint
+  const verifyCallerIsAdmin = async (req: AuthenticatedRequest): Promise<boolean> => {
+    const email = (req.authUser?.email || '').toLowerCase();
+    const token = req.authToken || '';
+    if (!email || !req.authUser?.emailVerified) return false;
+    if (email === 'ahmadshorif00001@gmail.com') return true;
+    const adminDoc = await fetchFirestoreDoc(`admins/${email}`, token);
+    return adminDoc.status === 200 && Boolean(adminDoc.data);
+  };
+
+  app.get('/api/admin/backup/policy', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const allowed = await verifyCallerIsAdmin(req);
+      if (!allowed) {
+        res.status(403).json({ ok: false, error: 'শুধুমাত্র অ্যাডমিন ব্যাকআপ পলিসি দেখতে পারবেন।' });
+        return;
+      }
+      res.json({
+        ok: true,
+        projectId: firebaseConfig.projectId || '',
+        databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
+        serverTimestamp: new Date().toISOString(),
+        managedBackupCommand: `gcloud firestore backups schedules create --database='${firebaseConfig.firestoreDatabaseId || '(default)'}' --recurrence=daily --retention=30d --project='${firebaseConfig.projectId || 'YOUR_PROJECT_ID'}'`,
+        storageBackupPolicy: 'Firebase Storage buckets should enable Object Versioning (30-day retention) and scheduled GCS bucket replication for uploaded evidence/ID photos.',
+      });
+    } catch {
+      res.status(500).json({ ok: false, error: 'ব্যাকআপ পলিসি লোড ব্যর্থ হয়েছে।' });
+    }
+  });
+
+  app.post('/api/admin/backup/verify-snapshot', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const allowed = await verifyCallerIsAdmin(req);
+      if (!allowed) {
+        res.status(403).json({ ok: false, error: 'শুধুমাত্র অনুমোদিত অ্যাডমিন ব্যাকআপ যাচাই করতে পারবেন।' });
+        return;
+      }
+      const snapshotJson = typeof req.body?.snapshotJson === 'string' ? req.body.snapshotJson : '';
+      if (!snapshotJson || snapshotJson.length > 900_000) {
+        res.status(400).json({ ok: false, error: 'অবৈধ বা অতিরিক্ত বড় স্ন্যাপশট পে-লোড।' });
+        return;
+      }
+      const checksumSha256 = crypto.createHash('sha256').update(snapshotJson, 'utf8').digest('hex');
+      const sizeBytes = Buffer.byteLength(snapshotJson, 'utf8');
+      res.json({
+        ok: true,
+        checksumSha256,
+        sizeBytes,
+        verifiedAtIso: new Date().toISOString(),
+      });
+    } catch {
+      res.status(500).json({ ok: false, error: 'ব্যাকআপ চেকসাম যাচাই ব্যর্থ হয়েছে।' });
     }
   });
 

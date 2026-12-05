@@ -35,8 +35,19 @@
       });
     </script>
   </head>
-  <body class="bg-slate-50 text-slate-900 antialiased">
-    <div id="root"></div>
+  <body class="bg-[#050B1C] text-slate-900 antialiased">
+    <div id="root">
+      <div class="flex min-h-screen flex-col items-center justify-center bg-[#050B1C] px-6 text-center text-white">
+        <div class="mb-4 flex h-24 w-24 items-center justify-center rounded-3xl border border-emerald-400/35 bg-white/95 p-3 shadow-2xl">
+          <img src="/pwa-192x192.png" alt="জনসেবা রেশন" class="h-full w-full rounded-2xl object-contain" />
+        </div>
+        <h1 class="text-xl font-bold tracking-tight text-white">জনসেবা রেশন</h1>
+        <p class="mt-1 text-xs font-medium text-emerald-300">ন্যায্য মূল্যে পণ্য বিতরণ ও ডিজিটাল স্মার্ট কার্ড</p>
+        <div class="mt-5 h-1.5 w-36 overflow-hidden rounded-full bg-white/10">
+          <div class="h-full w-2/3 animate-pulse rounded-full bg-emerald-400"></div>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Bell,
@@ -9,10 +10,13 @@ import {
   Clock,
   CreditCard,
   Download,
+  Eye,
+  EyeOff,
   Globe,
   Headphones,
   History,
   Home,
+  KeyRound,
   Lock,
   LogOut,
   MapPin,
@@ -25,6 +29,7 @@ import {
   Trash2,
   Unlock,
   UserCheck,
+  UserCog,
   UserRound,
   X,
   XCircle,
@@ -45,8 +50,11 @@ import {
   type CitizenAccount,
   type DistributionRecord,
   type DistributionSchedule,
+  type NotificationType,
   type Product,
+  type ProfileChangeRequest,
   type ProgramSettings,
+  type SupportTicket,
 } from '../types';
 import {
   compressPortraitImage,
@@ -54,21 +62,26 @@ import {
   formatTimestamp,
   generateCardNumber,
   generateQrToken,
+  normalizeBdPhone,
   normalizeDigits,
   normalizeEmail,
 } from '../utils/helpers';
 import { BrandMark } from './BrandMark';
+import { CitizenSupportPanel } from './CitizenSupportPanel';
 import { DigitalIdCard } from './DigitalIdCard';
 import { PWAInstallButton } from './PWAInstallButton';
 import { useNotificationReadState } from '../hooks/useNotificationReadState';
 import {
   getPushPermission,
+  hashPasswordOnServer,
   isPushSupported,
   requestPushPermission,
   sendPhoneOtp,
   triggerBrowserPush,
+  verifyPasswordOnServer,
   verifyPhoneOtp,
 } from '../services/gateway';
+import { createProfileChangeRequest } from '../services/citizenWorkflowService';
 import {
   CitizenAvatarIllustration,
   DistributionBoothIllustration,
@@ -76,6 +89,12 @@ import {
   Product3DPackIllustration,
   SupportOfficerIllustration,
 } from './SubAdmin3DIllustrations';
+import type { BeneficiaryLimitConfig, BeneficiaryMonthlyUsage } from '../types';
+import { useLanguage } from '../i18n/LanguageContext';
+import {
+  CANCELLATION_REASON_LABELS,
+  evaluateBeneficiaryEligibility,
+} from '../services/inventoryLimitService';
 
 export type CitizenTab =
   | 'home'
@@ -98,12 +117,111 @@ interface CitizenPortalProps {
   schedules: DistributionSchedule[];
   notifications: AppNotification[];
   distributions: DistributionRecord[];
+  supportTickets?: SupportTicket[];
+  profileChangeRequests?: ProfileChangeRequest[];
+  beneficiaryLimits?: BeneficiaryLimitConfig[];
+  beneficiaryUsage?: BeneficiaryMonthlyUsage[];
+  onRefreshWorkflow?: () => void;
+  onAccountUpdated?: (account: CitizenAccount) => void;
   activeTab: CitizenTab;
   onTabChange: (tab: CitizenTab) => void;
   onLogout: () => void;
   isAdminPreview?: boolean;
   onExitPreview?: () => void;
 }
+
+const NOTIF_META: Record<NotificationType, { label: string; badgeCls: string; group: string }> = {
+  account_approved: {
+    label: 'নিবন্ধন অনুমোদন (Approved)',
+    badgeCls: 'border-emerald-400/40 bg-emerald-500/20 text-emerald-200',
+    group: 'account',
+  },
+  account_rejected: {
+    label: 'আবেদন বাতিল (Rejected)',
+    badgeCls: 'border-rose-400/40 bg-rose-500/20 text-rose-200',
+    group: 'account',
+  },
+  correction_requested: {
+    label: 'তথ্য সংশোধন অনুরোধ',
+    badgeCls: 'border-amber-400/40 bg-amber-500/20 text-amber-200',
+    group: 'account',
+  },
+  account_status: {
+    label: 'অ্যাকাউন্ট অবস্থা আপডেট',
+    badgeCls: 'border-indigo-400/40 bg-indigo-500/20 text-indigo-200',
+    group: 'account',
+  },
+  profile_change_status: {
+    label: 'প্রোফাইল পরিবর্তন আপডেট',
+    badgeCls: 'border-cyan-400/40 bg-cyan-500/20 text-cyan-200',
+    group: 'account',
+  },
+  distribution_announcement: {
+    label: 'বিতরণ সময়সূচি ঘোষণা',
+    badgeCls: 'border-cyan-400/40 bg-cyan-500/20 text-cyan-200',
+    group: 'schedule',
+  },
+  schedule_change: {
+    label: 'সময়সূচি পরিবর্তন',
+    badgeCls: 'border-sky-400/40 bg-sky-500/20 text-sky-200',
+    group: 'schedule',
+  },
+  schedule_time_update: {
+    label: 'বিতরণের সময় আপডেট',
+    badgeCls: 'border-sky-400/40 bg-sky-500/20 text-sky-200',
+    group: 'schedule',
+  },
+  schedule_location_update: {
+    label: 'বিতরণের স্থান আপডেট',
+    badgeCls: 'border-violet-400/40 bg-violet-500/20 text-violet-200',
+    group: 'schedule',
+  },
+  price_update: {
+    label: 'পণ্যের মূল্য আপডেট',
+    badgeCls: 'border-amber-400/40 bg-amber-500/20 text-amber-200',
+    group: 'price',
+  },
+  distribution_cancelled: {
+    label: 'বিতরণ বাতিল ঘোষণা',
+    badgeCls: 'border-rose-400/40 bg-rose-500/20 text-rose-200',
+    group: 'cancelled',
+  },
+  distribution_rescheduled: {
+    label: 'নতুন তারিখ ঘোষণা (রিসিডিউল)',
+    badgeCls: 'border-cyan-400/45 bg-cyan-500/20 text-cyan-200',
+    group: 'schedule',
+  },
+  delivery_confirmed: {
+    label: 'সফল পণ্য গ্রহণ',
+    badgeCls: 'border-emerald-400/40 bg-emerald-500/20 text-emerald-200',
+    group: 'delivery',
+  },
+  support_reply: {
+    label: 'সাপোর্ট উত্তর',
+    badgeCls: 'border-blue-400/40 bg-blue-500/20 text-blue-200',
+    group: 'support',
+  },
+  complaint_assigned: {
+    label: 'অভিযোগ দায়িত্ব অর্পণ',
+    badgeCls: 'border-violet-400/40 bg-violet-500/20 text-violet-200',
+    group: 'support',
+  },
+  low_stock_alert: {
+    label: 'লো-স্টক সতর্কতা',
+    badgeCls: 'border-amber-400/45 bg-amber-500/20 text-amber-200',
+    group: 'price',
+  },
+  security_alert: {
+    label: 'নিরাপত্তা সতর্কতা',
+    badgeCls: 'border-rose-400/50 bg-rose-500/20 text-rose-200',
+    group: 'account',
+  },
+  backup_alert: {
+    label: 'সিস্টেম ব্যাকআপ বিজ্ঞপ্তি',
+    badgeCls: 'border-amber-400/45 bg-amber-500/20 text-amber-200',
+    group: 'account',
+  },
+};
 
 export const CitizenPortal: React.FC<CitizenPortalProps> = ({
   userUid,
@@ -116,6 +234,12 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
   schedules,
   notifications,
   distributions,
+  supportTickets = [],
+  profileChangeRequests = [],
+  beneficiaryLimits = [],
+  beneficiaryUsage = [],
+  onRefreshWorkflow,
+  onAccountUpdated,
   activeTab,
   onTabChange,
   onLogout,
@@ -123,7 +247,7 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
   onExitPreview,
 }) => {
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [lang, setLang] = useState<'bn' | 'en'>('bn');
+  const { lang, toggleLang } = useLanguage();
   const [notifMenuOpen, setNotifMenuOpen] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
   const [demoApprovedPreview, setDemoApprovedPreview] = useState(isAdminPreview && !beneficiary);
@@ -166,6 +290,29 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
   const [deletingNotifId, setDeletingNotifId] = useState<string | null>(null);
   const [clearingAllNotifs, setClearingAllNotifs] = useState(false);
   const [confirmClearNotifs, setConfirmClearNotifs] = useState(false);
+  const [notifFilter, setNotifFilter] = useState<
+    'all' | 'account' | 'schedule' | 'price' | 'cancelled' | 'delivery' | 'support'
+  >('all');
+
+  // Verified Sensitive Profile Change Request State (3.4)
+  const [showProfileChangeForm, setShowProfileChangeForm] = useState(false);
+  const [reqName, setReqName] = useState('');
+  const [reqFather, setReqFather] = useState('');
+  const [reqMother, setReqMother] = useState('');
+  const [reqPhone, setReqPhone] = useState('');
+  const [reqReason, setReqReason] = useState('');
+  const [reqError, setReqError] = useState<string | null>(null);
+  const [reqSubmitting, setReqSubmitting] = useState(false);
+
+  // Change Login Password State (3.2 / 3.4)
+  const [showPasswordForm, setShowPasswordForm] = useState(false);
+  const [currPassword, setCurrPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [showCurrPwd, setShowCurrPwd] = useState(false);
+  const [showNewPwd, setShowNewPwd] = useState(false);
+  const [pwdError, setPwdError] = useState<string | null>(null);
+  const [pwdSubmitting, setPwdSubmitting] = useState(false);
 
   const registerPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const profilePhotoInputRef = useRef<HTMLInputElement | null>(null);
@@ -238,6 +385,25 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
     () => products.filter((p) => p.isActive),
     [products]
   );
+
+  const scheduleById = useMemo(() => {
+    const map = new Map<string, DistributionSchedule>();
+    schedules.forEach((s) => map.set(s.id, s));
+    return map;
+  }, [schedules]);
+
+  const collectedScheduleIds = useMemo(
+    () => new Set(distributions.map((d) => d.scheduleId)),
+    [distributions]
+  );
+
+  const filteredNotifications = useMemo(() => {
+    if (notifFilter === 'all') return visibleNotifications;
+    return visibleNotifications.filter((n) => {
+      const meta = NOTIF_META[n.type];
+      return (meta?.group || 'schedule') === notifFilter;
+    });
+  }, [visibleNotifications, notifFilter]);
 
   const nextSchedule = useMemo(
     () => schedules.find((s) => !s.isLocked) || schedules[0] || null,
@@ -639,6 +805,172 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
     }
   };
 
+  const handleSubmitProfileChangeRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!beneficiary) return;
+    setReqError(null);
+
+    const nextName = reqName.trim();
+    const nextFather = reqFather.trim();
+    const nextMother = reqMother.trim();
+    const nextPhoneRaw = reqPhone.trim();
+    const nextPhone = nextPhoneRaw ? normalizeBdPhone(nextPhoneRaw) : '';
+    const cleanReason = reqReason.trim();
+
+    const changedName = nextName && nextName !== beneficiary.name ? nextName : '';
+    const changedFather = nextFather && nextFather !== beneficiary.fatherName ? nextFather : '';
+    const changedMother = nextMother && nextMother !== beneficiary.motherName ? nextMother : '';
+    const changedPhone = nextPhone && nextPhone !== beneficiary.phone ? nextPhone : '';
+
+    if (!changedName && !changedFather && !changedMother && !changedPhone) {
+      setReqError('কমপক্ষে একটি নতুন তথ্য (নাম, পিতা/মাতার নাম বা মোবাইল নম্বর) পরিবর্তন করুন।');
+      return;
+    }
+    if (changedPhone && !VALIDATION_RULES.PHONE_REGEX.test(changedPhone)) {
+      setReqError('নতুন মোবাইল নম্বরটি 01 দিয়ে শুরু করে ১১ ডিজিটের হতে হবে।');
+      return;
+    }
+    if (cleanReason.length < 5) {
+      setReqError('তথ্য পরিবর্তনের কারণ স্পষ্টভাবে লিখুন (কমপক্ষে ৫ অক্ষর)।');
+      return;
+    }
+
+    setReqSubmitting(true);
+    try {
+      const res = await createProfileChangeRequest({
+        nidNumber: beneficiary.nidNumber,
+        cardNumber: beneficiary.cardNumber,
+        currentName: beneficiary.name,
+        ...(changedName ? { requestedName: changedName } : {}),
+        ...(changedFather ? { requestedFatherName: changedFather } : {}),
+        ...(changedMother ? { requestedMotherName: changedMother } : {}),
+        ...(changedPhone ? { requestedPhone: changedPhone } : {}),
+        reason: cleanReason,
+        ward: beneficiary.ward,
+        ownerUid: userUid,
+        ownerEmail: userEmail,
+      });
+      setShowProfileChangeForm(false);
+      setReqName('');
+      setReqFather('');
+      setReqMother('');
+      setReqPhone('');
+      setReqReason('');
+      onRefreshWorkflow?.();
+      showToast(
+        res.syncedToCloud
+          ? 'তথ্য পরিবর্তনের আবেদন অ্যাডমিন যাচাইয়ের জন্য জমা হয়েছে।'
+          : 'আবেদন সংরক্ষিত হয়েছে (অফলাইন/লোকাল সিঙ্ক)।'
+      );
+    } catch {
+      setReqError('আবেদন জমা দেওয়া যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।');
+    } finally {
+      setReqSubmitting(false);
+    }
+  };
+
+  const handleChangeLoginPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwdError(null);
+    const cur = currPassword.trim();
+    const next = newPassword.trim();
+    const conf = confirmNewPassword.trim();
+
+    if (!cur) {
+      setPwdError('বর্তমান পাসওয়ার্ড লিখুন।');
+      return;
+    }
+    if (next.length < 6) {
+      setPwdError('নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।');
+      return;
+    }
+    if (next !== conf) {
+      setPwdError('নতুন পাসওয়ার্ড ও নিশ্চিতকরণ পাসওয়ার্ড মেলেনি।');
+      return;
+    }
+
+    setPwdSubmitting(true);
+    try {
+      let verified = false;
+      if (citizenAccount?.passwordHash) {
+        const check = await verifyPasswordOnServer(cur, citizenAccount.passwordHash);
+        if (!check.ok) {
+          setPwdError('পাসওয়ার্ড যাচাই করা যায়নি। ইন্টারনেট সংযোগ যাচাই করে পুনরায় চেষ্টা করুন।');
+          return;
+        }
+        verified = Boolean(check.valid);
+        if (!verified && normalizeDigits(cur) !== cur) {
+          const checkNorm = await verifyPasswordOnServer(
+            normalizeDigits(cur),
+            citizenAccount.passwordHash
+          );
+          verified = Boolean(checkNorm.ok && checkNorm.valid);
+        }
+      } else {
+        const legacyPhone = normalizeBdPhone(beneficiary?.phone || citizenAccount?.phone || '');
+        verified = Boolean(
+          legacyPhone &&
+            (cur === legacyPhone ||
+              normalizeDigits(cur) === legacyPhone ||
+              normalizeBdPhone(cur) === legacyPhone)
+        );
+      }
+
+      if (!verified) {
+        setPwdError('বর্তমান পাসওয়ার্ডটি সঠিক নয়।');
+        return;
+      }
+
+      const hashRes = await hashPasswordOnServer(next);
+      if (!hashRes.ok || !hashRes.passwordHash) {
+        setPwdError('নতুন পাসওয়ার্ড নিরাপদভাবে এনক্রিপ্ট করা যায়নি। পুনরায় চেষ্টা করুন।');
+        return;
+      }
+
+      const emailKey = normalizeEmail(userEmail);
+      const updatedAccount: CitizenAccount = {
+        id: emailKey,
+        ownerUid: userUid,
+        ownerEmail: emailKey,
+        nidName: beneficiary?.name || citizenAccount?.nidName || displayName || 'গ্রাহক',
+        nidNumber: beneficiary?.nidNumber || citizenAccount?.nidNumber || '0000000000',
+        phone: beneficiary?.phone || citizenAccount?.phone || '',
+        passwordHash: hashRes.passwordHash,
+      };
+
+      try {
+        await updateDoc(doc(db, 'citizenAccounts', emailKey), {
+          passwordHash: hashRes.passwordHash,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        try {
+          await setDoc(doc(db, 'citizenAccounts', emailKey), {
+            ownerUid: updatedAccount.ownerUid,
+            ownerEmail: updatedAccount.ownerEmail,
+            nidName: updatedAccount.nidName,
+            nidNumber: updatedAccount.nidNumber,
+            phone: updatedAccount.phone,
+            passwordHash: updatedAccount.passwordHash,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // fallback persisted via onAccountUpdated
+        }
+      }
+
+      onAccountUpdated?.(updatedAccount);
+      setCurrPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setShowPasswordForm(false);
+      showToast('লগইন পাসওয়ার্ড সফলভাবে পরিবর্তন করা হয়েছে।');
+    } finally {
+      setPwdSubmitting(false);
+    }
+  };
+
   const darkInput =
     'w-full min-h-[40px] rounded-xl border border-cyan-400/35 bg-[#06122E]/95 px-3 py-1.5 text-sm text-white placeholder:text-slate-400 focus:border-cyan-300 focus:outline-none';
 
@@ -655,20 +987,32 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
         cls: 'border border-cyan-400/50 bg-cyan-500/20 text-cyan-100',
       };
     }
+    if (effectiveBeneficiary.isSuspended) {
+      return {
+        label: t('অ্যাকাউন্ট স্থগিত (Suspended)', 'Account Suspended'),
+        cls: 'border border-rose-400/60 bg-rose-600/30 text-rose-100',
+      };
+    }
+    if (effectiveBeneficiary.correctionRequested) {
+      return {
+        label: t('সংশোধন প্রয়োজন', 'Correction Required'),
+        cls: 'border border-amber-400/60 bg-amber-500/25 text-amber-100',
+      };
+    }
     if (effectiveBeneficiary.status === 'approved') {
       return {
-        label: t('সক্রিয় সদস্য', 'Active Member'),
+        label: t('যাচাইকৃত সদস্য', 'Approved Member'),
         cls: 'btn-3d-emerald text-white',
       };
     }
     if (effectiveBeneficiary.status === 'pending') {
       return {
-        label: t('যাচাইয়ের অপেক্ষায়', 'Waiting List'),
+        label: t('যাচাইয়ের অপেক্ষায়', 'Pending Approval'),
         cls: 'btn-3d-amber text-white',
       };
     }
     return {
-      label: t('সংশোধন প্রয়োজন', 'Action Needed'),
+      label: t('আবেদন বাতিল', 'Rejected'),
       cls: 'border border-rose-400/50 bg-rose-500/25 text-rose-100',
     };
   };
@@ -1285,7 +1629,7 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
               {/* Language Selector */}
               <button
                 type="button"
-                onClick={() => setLang((l) => (l === 'bn' ? 'en' : 'bn'))}
+                onClick={toggleLang}
                 className="inline-flex h-7 items-center gap-1 rounded-xl border border-cyan-400/35 bg-[#0D1D48] px-2 py-0.5 text-[11px] font-semibold text-slate-100 hover:bg-sky-900/50 whitespace-nowrap cursor-pointer"
               >
                 <Globe className="h-3 w-3 text-cyan-300" />
@@ -1479,6 +1823,9 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
                       <p className="truncate text-sm font-bold text-white">
                         {effectiveBeneficiary.name}
                       </p>
+                      <p className="truncate font-mono text-[10px] font-semibold text-emerald-300 tabular-nums">
+                        সদস্য আইডি: {effectiveBeneficiary.cardNumber}
+                      </p>
                       <div className="space-y-0.5 text-[10.5px] text-slate-200 leading-snug">
                         <p className="truncate">
                           <span className="text-cyan-300/90">পিতা:</span> {effectiveBeneficiary.fatherName}
@@ -1500,13 +1847,7 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
                           className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold cursor-pointer ${currentPill.cls}`}
                         >
                           <CheckCircle2 className="h-3 w-3" />
-                          <span>
-                            {effectiveBeneficiary.status === 'approved'
-                              ? t('যাচাইকৃত সদস্য', 'Verified User')
-                              : effectiveBeneficiary.status === 'pending'
-                                ? t('অপেক্ষমান তালিকা', 'Waiting Approval')
-                                : t('সংশোধন করুন', 'Fix & Resubmit')}
-                          </span>
+                          <span>{currentPill.label}</span>
                         </button>
                       </div>
                     </div>
@@ -1534,11 +1875,11 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => window.print()}
+                            onClick={() => navigateTo('card')}
                             className="btn-3d-emerald inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[10px] font-bold text-white shrink-0 cursor-pointer"
                           >
                             <Download className="h-3 w-3" />
-                            <span>{t('ডাউনলোড / প্রিন্ট', 'Print ID')}</span>
+                            <span>{t('ডাউনলোড / প্রিন্ট', 'Download / Print')}</span>
                           </button>
                         </div>
                       </>
@@ -1680,16 +2021,42 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
                         </h3>
                       </div>
                       {nextSchedule && (
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                            nextSchedule.isLocked
-                              ? 'border border-amber-400/45 bg-amber-500/20 text-amber-200'
-                              : 'btn-3d-emerald text-white'
-                          }`}
-                        >
-                          {nextSchedule.isLocked ? <Lock className="h-2.5 w-2.5" /> : <CheckCircle2 className="h-2.5 w-2.5" />}
-                          <span>{nextSchedule.isLocked ? 'লক করা' : t('আসন্ন / চলমান', 'Upcoming')}</span>
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {collectedScheduleIds.has(nextSchedule.id) && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-300/50 bg-emerald-500/25 px-2 py-0.5 text-[10px] font-bold text-emerald-100">
+                              <CheckCircle2 className="h-2.5 w-2.5" />
+                              <span>গৃহীত ✓</span>
+                            </span>
+                          )}
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              nextSchedule.status === 'cancelled'
+                                ? 'border border-rose-400/50 bg-rose-500/25 text-rose-200'
+                                : nextSchedule.status === 'completed'
+                                  ? 'border border-slate-400/45 bg-slate-500/20 text-slate-200'
+                                  : nextSchedule.isLocked
+                                    ? 'border border-amber-400/45 bg-amber-500/20 text-amber-200'
+                                    : 'btn-3d-emerald text-white'
+                            }`}
+                          >
+                            {nextSchedule.status === 'cancelled' ? (
+                              <XCircle className="h-2.5 w-2.5" />
+                            ) : nextSchedule.isLocked ? (
+                              <Lock className="h-2.5 w-2.5" />
+                            ) : (
+                              <CheckCircle2 className="h-2.5 w-2.5" />
+                            )}
+                            <span>
+                              {nextSchedule.status === 'cancelled'
+                                ? 'বাতিল'
+                                : nextSchedule.status === 'completed'
+                                  ? 'সম্পন্ন'
+                                  : nextSchedule.isLocked
+                                    ? 'লক করা'
+                                    : t('আসন্ন / চলমান', 'Upcoming')}
+                            </span>
+                          </span>
+                        </div>
                       )}
                     </div>
 
@@ -1783,7 +2150,15 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
                             onClick={() => navigateTo('products')}
                             className="flex flex-col items-center justify-center rounded-xl border border-cyan-400/25 bg-gradient-to-b from-[#0E2458]/85 to-[#081538]/95 p-1.5 text-center hover:border-emerald-300/60 transition-colors cursor-pointer"
                           >
-                            <Product3DPackIllustration name={p.name} index={idx} className="h-9 w-9 xl:h-11 xl:w-11" />
+                            {p.imageUrl ? (
+                              <img
+                                src={p.imageUrl}
+                                alt={p.name}
+                                className="h-9 w-9 xl:h-11 xl:w-11 rounded-lg object-cover border border-emerald-400/30 bg-white/10"
+                              />
+                            ) : (
+                              <Product3DPackIllustration name={p.name} index={idx} className="h-9 w-9 xl:h-11 xl:w-11" />
+                            )}
                             <p className="w-full truncate text-[10.5px] font-bold text-white mt-0.5">{p.name}</p>
                             <p className="font-mono text-[9.5px] font-semibold text-emerald-300 tabular-nums">
                               {formatCurrency(p.fairPrice)}/{p.unit}
@@ -1833,25 +2208,36 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
                               </td>
                             </tr>
                           ) : (
-                            distributions.slice(0, 3).map((rec) => (
-                              <tr key={rec.id} className="hover:bg-white/5">
-                                <td className="py-1 pr-2 font-mono text-slate-200 tabular-nums whitespace-nowrap">
-                                  {rec.distributionDate}
-                                </td>
-                                <td className="py-1 pr-2 font-medium text-white truncate max-w-[160px]">
-                                  {rec.scheduleTitle}
-                                </td>
-                                <td className="py-1 pr-2 font-mono text-amber-300 tabular-nums whitespace-nowrap">
-                                  {formatCurrency(rec.totalPrice)}
-                                </td>
-                                <td className="py-1 text-right whitespace-nowrap">
-                                  <span className="inline-flex items-center gap-1 font-semibold text-emerald-300">
-                                    <CheckCircle2 className="h-3 w-3" />
-                                    <span>গৃহীত</span>
-                                  </span>
-                                </td>
-                              </tr>
-                            ))
+                            distributions.slice(0, 3).map((rec) => {
+                              const linkedSch = scheduleById.get(rec.scheduleId);
+                              const locLabel = linkedSch
+                                ? [linkedSch.ward, linkedSch.center, linkedSch.location]
+                                    .filter(Boolean)
+                                    .join(' · ')
+                                : '';
+                              return (
+                                <tr key={rec.id} className="hover:bg-white/5">
+                                  <td className="py-1 pr-2 font-mono text-slate-200 tabular-nums whitespace-nowrap">
+                                    {rec.distributionDate}
+                                  </td>
+                                  <td className="py-1 pr-2 font-medium text-white truncate max-w-[170px]">
+                                    <p className="truncate">{rec.scheduleTitle}</p>
+                                    {locLabel && (
+                                      <p className="truncate text-[9px] text-cyan-200/75">{locLabel}</p>
+                                    )}
+                                  </td>
+                                  <td className="py-1 pr-2 font-mono text-amber-300 tabular-nums whitespace-nowrap">
+                                    {formatCurrency(rec.totalPrice)}
+                                  </td>
+                                  <td className="py-1 text-right whitespace-nowrap">
+                                    <span className="inline-flex items-center gap-1 font-semibold text-emerald-300">
+                                      <CheckCircle2 className="h-3 w-3" />
+                                      <span>গৃহীত</span>
+                                    </span>
+                                  </td>
+                                </tr>
+                              );
+                            })
                           )}
                         </tbody>
                       </table>
@@ -1965,10 +2351,22 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
                         </p>
                       </div>
                       <div className="rounded-xl border border-white/10 bg-[#061334]/80 p-3">
-                        <p className="text-cyan-300/80">স্মার্ট কার্ড নম্বর</p>
+                        <p className="text-cyan-300/80">সদস্য আইডি / স্মার্ট কার্ড নম্বর</p>
                         <p className="mt-0.5 font-mono text-sm font-semibold text-emerald-300 tabular-nums">
                           {effectiveBeneficiary.cardNumber}
                         </p>
+                      </div>
+                      <div className="rounded-xl border border-white/10 bg-[#061334]/80 p-3">
+                        <p className="text-cyan-300/80">নিবন্ধনের তারিখ</p>
+                        <p className="mt-0.5 font-mono text-sm font-semibold text-white tabular-nums">
+                          {effectiveBeneficiary.createdAt
+                            ? formatTimestamp(effectiveBeneficiary.createdAt)
+                            : '—'}
+                        </p>
+                      </div>
+                      <div className="rounded-xl border border-white/10 bg-[#061334]/80 p-3">
+                        <p className="text-cyan-300/80">যাচাইয়ের অবস্থা</p>
+                        <p className="mt-0.5 text-sm font-bold text-white">{currentPill.label}</p>
                       </div>
                       <div className="rounded-xl border border-white/10 bg-[#061334]/80 p-3">
                         <p className="text-cyan-300/80">ওয়ার্ড</p>
@@ -2190,6 +2588,286 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
                         )}
                       </div>
                     )}
+                    {beneficiary && !isAdminPreview && (
+                      <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        {/* Sensitive Info Change Request Workflow (3.4) */}
+                        <div className="rounded-xl border border-cyan-400/25 bg-[#071638]/85 p-3.5 space-y-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <UserCog className="h-4 w-4 text-cyan-300 shrink-0" />
+                              <div>
+                                <p className="text-xs font-bold text-white">সংবেদনশীল তথ্য পরিবর্তন</p>
+                                <p className="text-[10.5px] text-slate-300">
+                                  নাম, পিতা/মাতার নাম বা ফোন নম্বর অ্যাডমিন অনুমোদনের মাধ্যমে পরিবর্তন করুন।
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReqError(null);
+                              setReqName(beneficiary.name);
+                              setReqFather(beneficiary.fatherName);
+                              setReqMother(beneficiary.motherName);
+                              setReqPhone(beneficiary.phone);
+                              setReqReason('');
+                              setShowProfileChangeForm((v) => !v);
+                            }}
+                            className="btn-3d-blue w-full rounded-lg px-3 py-1.5 text-[11px] font-bold text-white cursor-pointer"
+                          >
+                            {showProfileChangeForm ? 'ফর্ম বন্ধ করুন' : 'তথ্য পরিবর্তনের আবেদন করুন'}
+                          </button>
+                        </div>
+
+                        {/* Change Login Password Card (3.2 / 3.4) */}
+                        <div className="rounded-xl border border-emerald-400/25 bg-[#071A34]/85 p-3.5 space-y-2">
+                          <div className="flex items-center gap-2">
+                            <KeyRound className="h-4 w-4 text-emerald-300 shrink-0" />
+                            <div>
+                              <p className="text-xs font-bold text-white">লগইন পাসওয়ার্ড পরিবর্তন</p>
+                              <p className="text-[10.5px] text-slate-300">
+                                নিরাপদ সার্ভার-সাইড এনক্রিপশনসহ আপনার লগইন পাসওয়ার্ড আপডেট করুন।
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPwdError(null);
+                              setShowPasswordForm((v) => !v);
+                            }}
+                            className="btn-3d-emerald w-full rounded-lg px-3 py-1.5 text-[11px] font-bold text-white cursor-pointer"
+                          >
+                            {showPasswordForm ? 'ফর্ম বন্ধ করুন' : 'পাসওয়ার্ড পরিবর্তন করুন'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {beneficiary && !isAdminPreview && showProfileChangeForm && (
+                      <form
+                        onSubmit={handleSubmitProfileChangeRequest}
+                        className="mt-4 rounded-xl border border-cyan-400/35 bg-[#071538] p-4 space-y-3"
+                      >
+                        <div className="flex items-center justify-between">
+                          <p className="text-xs font-bold text-cyan-200">
+                            যাচাইকৃত তথ্য পরিবর্তনের আবেদন (অ্যাডমিন অনুমোদন সাপেক্ষে)
+                          </p>
+                          <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                            NID অপরিবর্তনীয়
+                          </span>
+                        </div>
+                        {reqError && (
+                          <div className="rounded-lg border border-rose-400/50 bg-rose-500/20 px-3 py-1.5 text-xs text-rose-100">
+                            {reqError}
+                          </div>
+                        )}
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                          <div>
+                            <label className="block text-[11px] text-slate-300 mb-1">পূর্ণ নাম</label>
+                            <input
+                              type="text"
+                              maxLength={VALIDATION_RULES.NAME_MAX}
+                              value={reqName}
+                              onChange={(e) => setReqName(e.target.value)}
+                              className={darkInput}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-300 mb-1">মোবাইল নম্বর</label>
+                            <input
+                              type="tel"
+                              inputMode="numeric"
+                              maxLength={14}
+                              value={reqPhone}
+                              onChange={(e) => setReqPhone(e.target.value)}
+                              className={`${darkInput} font-mono`}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-300 mb-1">পিতার নাম</label>
+                            <input
+                              type="text"
+                              maxLength={VALIDATION_RULES.NAME_MAX}
+                              value={reqFather}
+                              onChange={(e) => setReqFather(e.target.value)}
+                              className={darkInput}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-300 mb-1">মাতার নাম</label>
+                            <input
+                              type="text"
+                              maxLength={VALIDATION_RULES.NAME_MAX}
+                              value={reqMother}
+                              onChange={(e) => setReqMother(e.target.value)}
+                              className={darkInput}
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-slate-300 mb-1">
+                            পরিবর্তনের কারণ *
+                          </label>
+                          <textarea
+                            rows={2}
+                            required
+                            maxLength={400}
+                            value={reqReason}
+                            onChange={(e) => setReqReason(e.target.value)}
+                            placeholder="উদাহরণ: এনআইডি কার্ড অনুযায়ী বানান সংশোধন বা নতুন সিম নম্বর যুক্তকরণ"
+                            className={`${darkInput} py-2`}
+                          />
+                        </div>
+                        <div className="flex gap-2">
+                          <button
+                            type="submit"
+                            disabled={reqSubmitting}
+                            className="btn-3d-emerald rounded-xl px-4 py-2 text-xs font-bold text-white cursor-pointer disabled:opacity-60"
+                          >
+                            {reqSubmitting ? 'জমা হচ্ছে...' : 'আবেদন জমা দিন'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowProfileChangeForm(false)}
+                            className="rounded-xl border border-slate-500 px-4 py-2 text-xs font-semibold text-slate-200 cursor-pointer"
+                          >
+                            বাতিল
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    {beneficiary && !isAdminPreview && showPasswordForm && (
+                      <form
+                        onSubmit={handleChangeLoginPassword}
+                        className="mt-4 rounded-xl border border-emerald-400/35 bg-[#071A34] p-4 space-y-3"
+                      >
+                        <p className="text-xs font-bold text-emerald-200">
+                          লগইন পাসওয়ার্ড পরিবর্তন করুন
+                        </p>
+                        {pwdError && (
+                          <div className="rounded-lg border border-rose-400/50 bg-rose-500/20 px-3 py-1.5 text-xs text-rose-100">
+                            {pwdError}
+                          </div>
+                        )}
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                          <div className="relative">
+                            <label className="block text-[11px] text-slate-300 mb-1">বর্তমান পাসওয়ার্ড</label>
+                            <input
+                              type={showCurrPwd ? 'text' : 'password'}
+                              required
+                              value={currPassword}
+                              onChange={(e) => setCurrPassword(e.target.value)}
+                              className={`${darkInput} pr-9`}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowCurrPwd((v) => !v)}
+                              className="absolute right-2.5 top-[30px] text-slate-400 hover:text-white cursor-pointer"
+                              aria-label="পাসওয়ার্ড দেখুন"
+                            >
+                              {showCurrPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                            </button>
+                          </div>
+                          <div className="relative">
+                            <label className="block text-[11px] text-slate-300 mb-1">নতুন পাসওয়ার্ড</label>
+                            <input
+                              type={showNewPwd ? 'text' : 'password'}
+                              required
+                              minLength={6}
+                              value={newPassword}
+                              onChange={(e) => setNewPassword(e.target.value)}
+                              className={`${darkInput} pr-9`}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowNewPwd((v) => !v)}
+                              className="absolute right-2.5 top-[30px] text-slate-400 hover:text-white cursor-pointer"
+                              aria-label="নতুন পাসওয়ার্ড দেখুন"
+                            >
+                              {showNewPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                            </button>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-300 mb-1">পুনরায় নতুন পাসওয়ার্ড</label>
+                            <input
+                              type={showNewPwd ? 'text' : 'password'}
+                              required
+                              minLength={6}
+                              value={confirmNewPassword}
+                              onChange={(e) => setConfirmNewPassword(e.target.value)}
+                              className={darkInput}
+                            />
+                          </div>
+                        </div>
+                        <div className="flex gap-2">
+                          <button
+                            type="submit"
+                            disabled={pwdSubmitting}
+                            className="btn-3d-emerald rounded-xl px-4 py-2 text-xs font-bold text-white cursor-pointer disabled:opacity-60"
+                          >
+                            {pwdSubmitting ? 'আপডেট হচ্ছে...' : 'পাসওয়ার্ড সংরক্ষণ করুন'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowPasswordForm(false)}
+                            className="rounded-xl border border-slate-500 px-4 py-2 text-xs font-semibold text-slate-200 cursor-pointer"
+                          >
+                            বাতিল
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    {profileChangeRequests.length > 0 && (
+                      <div className="mt-4 rounded-xl border border-white/10 bg-[#061334]/75 p-3.5 space-y-2">
+                        <p className="text-xs font-bold text-cyan-200">
+                          আমার তথ্য পরিবর্তনের আবেদনের ইতিহাস ({profileChangeRequests.length})
+                        </p>
+                        <div className="space-y-2">
+                          {profileChangeRequests.slice(0, 5).map((r) => (
+                            <div
+                              key={r.id}
+                              className="rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-[11px] flex flex-wrap items-start justify-between gap-2"
+                            >
+                              <div className="space-y-0.5 min-w-0">
+                                <p className="text-slate-200">
+                                  {[
+                                    r.requestedName ? `নাম: ${r.requestedName}` : '',
+                                    r.requestedFatherName ? `পিতা: ${r.requestedFatherName}` : '',
+                                    r.requestedMotherName ? `মাতা: ${r.requestedMotherName}` : '',
+                                    r.requestedPhone ? `ফোন: ${r.requestedPhone}` : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </p>
+                                <p className="text-slate-400">কারণ: {r.reason}</p>
+                                {r.reviewNote && (
+                                  <p className="text-cyan-200">অ্যাডমিন মন্তব্য: {r.reviewNote}</p>
+                                )}
+                              </div>
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-bold shrink-0 ${
+                                  r.status === 'approved'
+                                    ? 'bg-emerald-500/25 text-emerald-200'
+                                    : r.status === 'rejected'
+                                      ? 'bg-rose-500/25 text-rose-200'
+                                      : 'bg-amber-500/25 text-amber-200'
+                                }`}
+                              >
+                                {r.status === 'approved'
+                                  ? 'অনুমোদিত ✓'
+                                  : r.status === 'rejected'
+                                    ? 'বাতিল'
+                                    : 'যাচাইয়ের অপেক্ষায়'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -2218,8 +2896,18 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
                         বিতরণ কেন্দ্রে আপনার এই QR কোডটি স্ক্যান করে উপস্থিতি কনফার্ম করুন। পণ্য গ্রহণের সাথে সাথেই আপনার অ্যাপে কনফার্মেশন নোটিফিকেশন চলে আসবে।
                       </p>
                       <div className="border-t border-emerald-400/25 pt-3 text-xs text-cyan-100 space-y-1">
+                        <p className="font-mono">সদস্য আইডি: {effectiveBeneficiary.cardNumber}</p>
                         <p>মাসিক বিতরণ সংখ্যা: মাসে {settings.monthlyFrequency} বার</p>
                         <p>মোট পণ্য গ্রহণ: {distributions.length} বার</p>
+                      </div>
+                      <div className="rounded-xl border border-cyan-400/30 bg-[#061635]/80 p-3 text-[11px] text-cyan-100/90 space-y-1">
+                        <p className="flex items-center gap-1.5 font-bold text-emerald-300">
+                          <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                          <span>নিরাপদ গোপনীয়তা-সুরক্ষিত QR কোড</span>
+                        </p>
+                        <p className="leading-relaxed text-slate-300">
+                          এই QR কোডের ভেতরে আপনার NID নম্বর বা ব্যক্তিগত তথ্য সংরক্ষিত নেই — কেবল একটি নিরাপদ ও পরিবর্তনযোগ্য ইউনিক টোকেন (<span className="font-mono text-cyan-200">{effectiveBeneficiary.qrToken.slice(0, 12)}…</span>) ব্যবহৃত হয়েছে।
+                        </p>
                       </div>
                       <button
                         type="button"
@@ -2278,57 +2966,141 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                  {schedules.map((sch) => (
-                    <div key={sch.id} className="glass-card-3d rounded-2xl p-4 space-y-3">
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <h3 className="text-base font-bold text-white">{sch.title}</h3>
-                          <p className="mt-0.5 text-xs text-cyan-200">
-                            {sch.distributionDate} · {sch.dayName} · {sch.timeRange}
-                          </p>
-                        </div>
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold shrink-0 ${
-                            sch.isLocked
-                              ? 'border border-amber-400/45 bg-amber-500/20 text-amber-200'
-                              : 'border border-emerald-400/45 bg-emerald-500/20 text-emerald-200'
-                          }`}
-                        >
-                          {sch.isLocked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
-                          <span>{sch.isLocked ? 'লক করা' : 'চলমান (আনলক)'}</span>
-                        </span>
-                      </div>
+                  {schedules.map((sch) => {
+                    const isCollected = collectedScheduleIds.has(sch.id);
+                    const isCancelled = sch.status === 'cancelled';
+                    const isCompleted = sch.status === 'completed';
+                    const locationParts = [
+                      sch.ward ? `ওয়ার্ড: ${sch.ward}` : '',
+                      sch.center ? `কেন্দ্র: ${sch.center}` : '',
+                      sch.location || '',
+                    ].filter(Boolean);
+                    const uniqueLocation = Array.from(new Set(locationParts)).join(' · ');
 
-                      <div className="flex items-center gap-2 text-xs text-slate-200">
-                        <MapPin className="h-4 w-4 text-cyan-300 shrink-0" />
-                        <span>
-                          {[
-                            sch.ward ? `ওয়ার্ড: ${sch.ward}` : '',
-                            sch.center ? `কেন্দ্র: ${sch.center}` : '',
-                          ]
-                            .filter(Boolean)
-                            .join(' · ') || sch.location}
-                        </span>
-                      </div>
-
-                      <div className="rounded-xl border border-cyan-400/20 bg-[#061332]/85 p-3 text-xs space-y-1.5">
-                        {sch.items.map((item) => (
-                          <div key={item.productId} className="flex justify-between text-slate-200">
-                            <span>
-                              {item.name} ({item.unit})
-                            </span>
-                            <span className="font-mono font-semibold text-cyan-200 tabular-nums">
-                              {formatCurrency(item.price)}
-                            </span>
+                    return (
+                      <div key={sch.id} className="glass-card-3d rounded-2xl p-4 space-y-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <h3 className="text-base font-bold text-white">{sch.title}</h3>
+                              {sch.rescheduledFromId && (
+                                <span className="rounded-md border border-cyan-400/45 bg-cyan-500/20 px-2 py-0.5 text-[10px] font-bold text-cyan-200">
+                                  পুনঃনির্ধারিত সময়সূচি
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-0.5 text-xs text-cyan-200">
+                              {sch.distributionDate} · {sch.dayName} · {sch.timeRange}
+                            </p>
                           </div>
-                        ))}
-                        <div className="flex justify-between border-t border-cyan-400/20 pt-1.5 font-bold text-amber-300">
-                          <span>প্যাকেজ মোট মূল্য</span>
-                          <span className="font-mono tabular-nums">{formatCurrency(sch.totalPrice)}</span>
+                          <div className="flex flex-col items-end gap-1 shrink-0">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                                isCancelled
+                                  ? 'border border-rose-400/50 bg-rose-500/20 text-rose-200'
+                                  : isCompleted
+                                    ? 'border border-slate-400/45 bg-slate-500/20 text-slate-200'
+                                    : sch.isLocked
+                                      ? 'border border-amber-400/45 bg-amber-500/20 text-amber-200'
+                                      : 'border border-emerald-400/45 bg-emerald-500/20 text-emerald-200'
+                              }`}
+                            >
+                              {isCancelled ? (
+                                <XCircle className="h-3 w-3" />
+                              ) : isCompleted ? (
+                                <CheckCircle2 className="h-3 w-3" />
+                              ) : sch.isLocked ? (
+                                <Lock className="h-3 w-3" />
+                              ) : (
+                                <Unlock className="h-3 w-3" />
+                              )}
+                              <span>
+                                {isCancelled
+                                  ? 'বাতিল (Cancelled)'
+                                  : isCompleted
+                                    ? 'সম্পন্ন (Completed)'
+                                    : sch.isLocked
+                                      ? 'আসন্ন / লক করা'
+                                      : 'চলমান (আনলক)'}
+                              </span>
+                            </span>
+                            {isCollected && (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-300/50 bg-emerald-500/25 px-2.5 py-0.5 text-[10.5px] font-bold text-emerald-100">
+                                <CheckCircle2 className="h-3 w-3" />
+                                <span>আপনি গ্রহণ করেছেন ✓</span>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-start gap-2 text-xs text-slate-200">
+                          <MapPin className="h-4 w-4 text-cyan-300 shrink-0 mt-0.5" />
+                          <span>{uniqueLocation || 'নির্ধারিত বিতরণ কেন্দ্র'}</span>
+                        </div>
+
+                        {isCancelled && (sch.cancellationReason || sch.cancellationCategory || sch.cancellationDetails) && (
+                          <div className="flex items-start gap-2 rounded-xl border border-rose-400/40 bg-rose-500/15 px-3 py-2.5 text-xs text-rose-100">
+                            <AlertTriangle className="h-4 w-4 text-rose-300 shrink-0 mt-0.5" />
+                            <div className="space-y-1">
+                              {sch.cancellationCategory && (
+                                <span className="inline-block rounded-md border border-rose-300/40 bg-rose-500/25 px-2 py-0.5 text-[10px] font-bold text-rose-100">
+                                  {CANCELLATION_REASON_LABELS[sch.cancellationCategory]}
+                                </span>
+                              )}
+                              {sch.cancellationReason && (
+                                <p>বাতিলের কারণ: {sch.cancellationReason}</p>
+                              )}
+                              {sch.cancellationDetails && (
+                                <p className="text-[11px] text-rose-200/85">{sch.cancellationDetails}</p>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        {isCancelled && sch.rescheduledDate && (
+                          <div className="rounded-xl border border-cyan-400/45 bg-cyan-500/15 px-3 py-2.5 text-xs text-cyan-100 space-y-0.5">
+                            <p className="font-bold text-cyan-200">
+                              নতুন নির্ধারিত তারিখ: {sch.rescheduledDate}
+                            </p>
+                            {(sch.rescheduledTimeRange || sch.rescheduledLocation) && (
+                              <p className="text-[11px] text-cyan-100/90">
+                                {[sch.rescheduledTimeRange, sch.rescheduledLocation]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </p>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="rounded-xl border border-cyan-400/20 bg-[#061332]/85 p-3 text-xs space-y-1.5">
+                          <div className="flex justify-between text-[10.5px] font-semibold text-cyan-300/80 border-b border-cyan-400/15 pb-1">
+                            <span>যোগ্য পণ্য ও পরিমাণ</span>
+                            <span>মূল্য</span>
+                          </div>
+                          {sch.items.map((item) => {
+                            const qty = item.quantity && item.quantity > 0 ? item.quantity : 1;
+                            return (
+                              <div key={item.productId} className="flex justify-between gap-2 text-slate-200">
+                                <span>
+                                  {item.name}{' '}
+                                  <span className="text-cyan-200/80">
+                                    ({qty > 1 ? `${qty} × ` : ''}{item.unit})
+                                  </span>
+                                </span>
+                                <span className="font-mono font-semibold text-cyan-200 tabular-nums shrink-0">
+                                  {formatCurrency(item.price)}
+                                </span>
+                              </div>
+                            );
+                          })}
+                          <div className="flex justify-between border-t border-cyan-400/20 pt-1.5 font-bold text-amber-300">
+                            <span>প্যাকেজ মোট মূল্য</span>
+                            <span className="font-mono tabular-nums">{formatCurrency(sch.totalPrice)}</span>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -2337,11 +3109,47 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
           {/* ========================================================== */}
           {/* ELIGIBLE PRODUCTS TAB                                      */}
           {/* ========================================================== */}
-          {activeTab === 'products' && (
+          {activeTab === 'products' && (() => {
+            const myLimitConfig = beneficiary?.nidNumber
+              ? beneficiaryLimits.find((c) => c.nidNumber === beneficiary.nidNumber) || null
+              : null;
+            const myEligibility = beneficiary?.nidNumber
+              ? evaluateBeneficiaryEligibility({
+                  nidNumber: beneficiary.nidNumber,
+                  products,
+                  schedules,
+                  distributions,
+                  limitConfig: myLimitConfig,
+                  usageRecords: beneficiaryUsage,
+                  monthlyFrequency: settings.monthlyFrequency,
+                })
+              : null;
+            const eligibilityByProduct = new Map(
+              (myEligibility?.rows || []).map((r) => [r.productId, r])
+            );
+
+            return (
             <div className="flex-1 min-h-0 overflow-y-auto space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-lg font-bold text-white">ন্যায্য মূল্যের পণ্য তালিকা</h2>
-                <span className="text-xs text-cyan-200">মোট সক্রিয় পণ্য: {activeProducts.length}টি</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-lg font-bold text-white">ন্যায্য মূল্যের যোগ্য পণ্য ও মাসিক কোটা</h2>
+                  {myEligibility && (
+                    <p className="text-xs text-cyan-200/90 mt-0.5">
+                      মাসিক কোটা ও যোগ্যতা: <span className="font-mono font-semibold">{myEligibility.monthKey}</span>
+                    </p>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {myEligibility?.hasSpecialQuota && (
+                    <span className="rounded-md border border-amber-400/45 bg-amber-500/20 px-2.5 py-1 text-xs font-bold text-amber-200">
+                      স্পেশাল কোটা সক্রিয়
+                      {myEligibility.specialQuotaReason ? `: ${myEligibility.specialQuotaReason}` : ''}
+                    </span>
+                  )}
+                  <span className="rounded-full border border-emerald-400/35 bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-200">
+                    মোট সক্রিয় পণ্য: {activeProducts.length}টি
+                  </span>
+                </div>
               </div>
 
               {activeProducts.length === 0 ? (
@@ -2350,58 +3158,221 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                  {activeProducts.map((p, idx) => (
-                    <div key={p.id} className="glass-card-emerald rounded-2xl p-4 flex items-center gap-3">
-                      <Product3DPackIllustration name={p.name} index={idx} />
-                      <div className="flex-1 min-w-0">
-                        <p className="truncate text-sm font-bold text-white">{p.name}</p>
-                        <p className="text-xs text-cyan-200/80">পরিমাণ: {p.unit}</p>
-                        <div className="mt-1 flex items-baseline gap-2">
-                          <span className="font-mono text-sm font-bold text-emerald-300 tabular-nums">
-                            {formatCurrency(p.fairPrice)}
+                  {activeProducts.map((p, idx) => {
+                    const eligibleQty = p.unitPerBeneficiary && p.unitPerBeneficiary > 0 ? p.unitPerBeneficiary : 1;
+                    const hasStockNum = typeof p.stockQuantity === 'number';
+                    const outOfStock = hasStockNum && (p.stockQuantity as number) <= 0;
+                    const lowStock =
+                      hasStockNum && !outOfStock && (p.stockQuantity as number) <= (p.minStockAlert ?? eligibleQty * 10);
+                    const inNextSchedule = Boolean(
+                      nextSchedule?.items?.some((it) => it.productId === p.id)
+                    );
+                    const qRow = eligibilityByProduct.get(p.id);
+                    const usedPct =
+                      qRow && qRow.allowedMonthly > 0
+                        ? Math.min(100, Math.round((qRow.alreadyReceived / qRow.allowedMonthly) * 100))
+                        : 0;
+                    const barCls =
+                      usedPct >= 100
+                        ? 'bg-rose-400'
+                        : usedPct >= 75
+                          ? 'bg-amber-400'
+                          : 'bg-emerald-400';
+
+                    return (
+                      <div key={p.id} className="glass-card-emerald rounded-2xl p-4 flex flex-col justify-between gap-2.5">
+                        <div className="flex items-center gap-3">
+                          {p.imageUrl ? (
+                            <img
+                              src={p.imageUrl}
+                              alt={p.name}
+                              className="h-14 w-14 rounded-xl object-cover border border-emerald-400/35 bg-white/10 shrink-0"
+                            />
+                          ) : (
+                            <Product3DPackIllustration name={p.name} index={idx} />
+                          )}
+                          <div className="flex-1 min-w-0">
+                            <p className="truncate text-sm font-bold text-white">{p.name}</p>
+                            <p className="text-[11px] text-cyan-200/85">একক: {p.unit}</p>
+                            <p className="text-[11px] text-emerald-200/90 font-medium">
+                              প্রতি কার্ডে বরাদ্দ: {qRow ? qRow.perDistributionLimit : eligibleQty} × {p.unit}
+                            </p>
+                            <div className="mt-1 flex items-baseline gap-2">
+                              <span className="font-mono text-sm font-bold text-emerald-300 tabular-nums">
+                                {formatCurrency(p.fairPrice)}
+                              </span>
+                              {p.marketPrice && p.marketPrice > p.fairPrice && (
+                                <span className="font-mono text-[11px] text-slate-400 line-through tabular-nums">
+                                  {formatCurrency(p.marketPrice)}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        {qRow && (
+                          <div className="rounded-xl border border-white/10 bg-[#061332]/75 p-2.5 text-[11px] space-y-1.5">
+                            <div className="flex items-center justify-between gap-1 text-slate-200">
+                              <span>
+                                মাসিক সীমা:{' '}
+                                <strong className="font-mono text-white">{qRow.allowedMonthly}</strong>
+                                {qRow.specialQuota > 0 && (
+                                  <span className="ml-1 text-[10px] font-bold text-amber-300">
+                                    (+{qRow.specialQuota} বিশেষ)
+                                  </span>
+                                )}
+                              </span>
+                              <span
+                                className={`font-mono font-bold ${
+                                  qRow.remainingBefore <= 0
+                                    ? 'text-rose-300'
+                                    : usedPct >= 75
+                                      ? 'text-amber-300'
+                                      : 'text-emerald-300'
+                                }`}
+                              >
+                                বাকি: {qRow.remainingBefore}
+                              </span>
+                            </div>
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                              <div
+                                className={`h-full rounded-full transition-all ${barCls}`}
+                                style={{ width: `${usedPct}%` }}
+                              />
+                            </div>
+                            <div className="flex items-center justify-between text-[10px] text-slate-300">
+                              <span>গৃহীত: <strong className="font-mono text-slate-100">{qRow.alreadyReceived}</strong> {p.unit}</span>
+                              <span className="font-mono">{usedPct}%</span>
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-white/10 pt-2 text-[10.5px]">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-bold ${
+                              outOfStock
+                                ? 'border border-rose-400/45 bg-rose-500/20 text-rose-200'
+                                : lowStock
+                                  ? 'border border-amber-400/45 bg-amber-500/20 text-amber-200'
+                                  : 'border border-emerald-400/45 bg-emerald-500/20 text-emerald-200'
+                            }`}
+                          >
+                            {outOfStock
+                              ? 'স্টক শেষ'
+                              : lowStock
+                                ? 'সীমিত মজুত'
+                                : 'মজুত আছে'}
                           </span>
-                          {p.marketPrice && p.marketPrice > p.fairPrice && (
-                            <span className="font-mono text-[11px] text-slate-400 line-through tabular-nums">
-                              {formatCurrency(p.marketPrice)}
+                          {inNextSchedule && (
+                            <span className="rounded-full border border-cyan-400/40 bg-cyan-500/15 px-2 py-0.5 font-semibold text-cyan-200">
+                              আসন্ন সূচিতে আছে
                             </span>
                           )}
                         </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
-          )}
+            );
+          })()}
 
           {/* ========================================================== */}
           {/* MY DISTRIBUTION HISTORY TAB                                */}
           {/* ========================================================== */}
           {activeTab === 'history' && (
             <div className="flex-1 min-h-0 overflow-y-auto space-y-4">
-              <h2 className="text-lg font-bold text-white">আমার পণ্য গ্রহণের ইতিহাস</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-lg font-bold text-white">আমার পণ্য গ্রহণের ইতিহাস</h2>
+                <span className="rounded-full border border-emerald-400/35 bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-200">
+                  মোট গ্রহণ: {distributions.length} বার
+                </span>
+              </div>
               {distributions.length === 0 ? (
                 <div className="glass-card-3d rounded-2xl p-8 text-center text-sm text-slate-300">
                   আপনি এখনো কোনো পণ্য গ্রহণ করেননি।
                 </div>
               ) : (
-                <div className="glass-card-3d rounded-2xl overflow-hidden divide-y divide-slate-800/70">
-                  {distributions.map((rec) => (
-                    <div key={rec.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
-                      <div>
-                        <p className="text-sm font-bold text-white">{rec.scheduleTitle}</p>
-                        <p className="text-xs text-cyan-200/80">
-                          তারিখ: {rec.distributionDate} · কনফার্ম: {formatTimestamp(rec.confirmedAt)}
-                        </p>
+                <div className="space-y-3 max-w-4xl">
+                  {distributions.map((rec) => {
+                    const linkedSch = scheduleById.get(rec.scheduleId);
+                    const locLabel = linkedSch
+                      ? Array.from(
+                          new Set(
+                            [
+                              linkedSch.ward ? `ওয়ার্ড: ${linkedSch.ward}` : '',
+                              linkedSch.center ? `কেন্দ্র: ${linkedSch.center}` : '',
+                              linkedSch.location || '',
+                            ].filter(Boolean)
+                          )
+                        ).join(' · ')
+                      : '';
+
+                    return (
+                      <div key={rec.id} className="glass-card-3d rounded-2xl p-4 sm:p-5 space-y-3">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="space-y-1 min-w-0">
+                            <h3 className="text-sm sm:text-base font-bold text-white">
+                              {rec.scheduleTitle}
+                            </h3>
+                            <p className="text-xs text-cyan-200/90">
+                              তারিখ: <span className="font-mono">{rec.distributionDate}</span> · কনফার্ম:{' '}
+                              {formatTimestamp(rec.confirmedAt)}
+                            </p>
+                            {locLabel && (
+                              <p className="flex items-center gap-1.5 text-xs text-slate-300">
+                                <MapPin className="h-3.5 w-3.5 text-cyan-300 shrink-0" />
+                                <span>বিতরণ স্থান: {locLabel}</span>
+                              </p>
+                            )}
+                            <p className="text-[11px] text-slate-300">
+                              গ্রহীতা:{' '}
+                              <span className="font-semibold text-white">
+                                {rec.collectedBy === 'nominee'
+                                  ? `প্রতিনিধি (${rec.collectorName || 'মনোনীত'})`
+                                  : 'নিজে (কার্ডধারী)'}
+                              </span>
+                            </p>
+                          </div>
+                          <div className="text-right space-y-1 shrink-0">
+                            <p className="font-mono text-base font-bold text-amber-300 tabular-nums">
+                              {formatCurrency(rec.totalPrice)}
+                            </p>
+                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/45 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-bold text-emerald-200">
+                              <CheckCircle2 className="h-3 w-3" />
+                              <span>সফলভাবে গৃহীত ✓</span>
+                            </span>
+                          </div>
+                        </div>
+
+                        {linkedSch && linkedSch.items.length > 0 && (
+                          <div className="rounded-xl border border-cyan-400/20 bg-[#061332]/85 p-3 text-xs space-y-1">
+                            <p className="text-[10.5px] font-semibold text-cyan-300/85 mb-1">
+                              প্রাপ্ত পণ্যসমূহ ও পরিমাণ:
+                            </p>
+                            {linkedSch.items.map((item) => {
+                              const qty = item.quantity && item.quantity > 0 ? item.quantity : 1;
+                              return (
+                                <div
+                                  key={item.productId}
+                                  className="flex items-center justify-between gap-2 text-slate-200"
+                                >
+                                  <span>
+                                    • {item.name} ({qty > 1 ? `${qty} × ` : ''}
+                                    {item.unit})
+                                  </span>
+                                  <span className="font-mono text-cyan-200 tabular-nums">
+                                    {formatCurrency(item.price)}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
-                      <div className="text-right">
-                        <p className="font-mono text-sm font-bold text-amber-300 tabular-nums">
-                          {formatCurrency(rec.totalPrice)}
-                        </p>
-                        <p className="text-xs font-semibold text-emerald-300">গৃহীত হয়েছে</p>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -2416,7 +3387,7 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
                 <div className="flex items-center gap-2">
                   <h2 className="text-lg font-bold text-white">নোটিফিকেশন ও ঘোষণা</h2>
                   <span className="rounded-lg border border-cyan-400/25 bg-[#0A183D] px-2 py-0.5 font-mono text-[11px] text-cyan-300">
-                    {visibleNotifications.length}
+                    {filteredNotifications.length}
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -2471,112 +3442,116 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
                   )}
                 </div>
               </div>
-              {visibleNotifications.length === 0 ? (
-                <div className="glass-card-3d rounded-2xl p-8 text-center text-sm text-slate-300">
-                  এখনো কোনো নোটিফিকেশন আসেনি।
+
+              {/* Category Filter Chips (3.8) */}
+              <div className="flex flex-wrap items-center gap-1.5 max-w-3xl">
+                {(
+                  [
+                    { id: 'all', label: 'সব' },
+                    { id: 'account', label: 'আবেদন / কার্ড' },
+                    { id: 'schedule', label: 'সময়সূচি / আপডেট' },
+                    { id: 'price', label: 'মূল্য পরিবর্তন' },
+                    { id: 'cancelled', label: 'বাতিল' },
+                    { id: 'delivery', label: 'পণ্য গ্রহণ' },
+                    { id: 'support', label: 'সাপোর্ট' },
+                  ] as const
+                ).map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setNotifFilter(cat.id)}
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                      notifFilter === cat.id
+                        ? 'btn-3d-blue text-white'
+                        : 'border border-white/15 bg-[#08173A]/80 text-slate-300 hover:border-cyan-400/40 hover:text-white'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+
+              {filteredNotifications.length === 0 ? (
+                <div className="glass-card-3d max-w-3xl rounded-2xl p-8 text-center text-sm text-slate-300">
+                  {visibleNotifications.length === 0
+                    ? 'এখনো কোনো নোটিফিকেশন আসেনি।'
+                    : 'এই ক্যাটাগরিতে কোনো নোটিফিকেশন নেই।'}
                 </div>
               ) : (
                 <div className="space-y-3 max-w-3xl">
-                  {visibleNotifications.map((n, idx) => (
-                    <div key={n.id} className="glass-card-violet rounded-2xl p-4 sm:p-5">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex items-start gap-2.5 min-w-0">
-                          <div className={`${idx % 2 === 0 ? 'orb-3d-emerald' : 'orb-3d-cyan'} flex h-7 w-7 items-center justify-center rounded-full text-white shrink-0 mt-0.5`}>
-                            <Megaphone className="h-3.5 w-3.5" />
+                  {filteredNotifications.map((n, idx) => {
+                    const meta = NOTIF_META[n.type] || {
+                      label: 'বিতরণ সময়সূচি ঘোষণা',
+                      badgeCls: 'border-cyan-400/40 bg-cyan-500/20 text-cyan-200',
+                      group: 'schedule',
+                    };
+                    return (
+                      <div key={n.id} className="glass-card-violet rounded-2xl p-4 sm:p-5">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <div className={`${idx % 2 === 0 ? 'orb-3d-emerald' : 'orb-3d-cyan'} flex h-7 w-7 items-center justify-center rounded-full text-white shrink-0 mt-0.5`}>
+                              <Megaphone className="h-3.5 w-3.5" />
+                            </div>
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[10.5px] font-bold ${meta.badgeCls}`}>
+                                  {meta.label}
+                                </span>
+                                {n.targetWard && (
+                                  <span className="rounded-md border border-white/15 bg-white/5 px-1.5 py-0.5 text-[10px] text-slate-300">
+                                    ওয়ার্ড: {n.targetWard}
+                                  </span>
+                                )}
+                              </div>
+                              <h3 className="text-sm sm:text-base font-bold text-white">{n.title}</h3>
+                            </div>
                           </div>
-                          <div className="min-w-0">
-                            <p className="text-[11px] font-semibold text-cyan-300">
-                              {n.type === 'delivery_confirmed'
-                                ? 'পণ্য গ্রহণ কনফার্মেশন'
-                                : n.type === 'account_approved'
-                                  ? 'কার্ড অনুমোদন'
-                                  : n.type === 'account_rejected'
-                                    ? 'আবেদন আপডেট'
-                                    : 'বিতরণ সময়সূচি ঘোষণা'}
-                            </p>
-                            <h3 className="text-sm sm:text-base font-bold text-white">{n.title}</h3>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                              {formatTimestamp(n.createdAt)}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={deletingNotifId === n.id}
+                              onClick={() => handleDeleteCitizenNotification(n)}
+                              title="নোটিফিকেশন মুছুন"
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-400/30 bg-rose-500/10 px-2 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/25 disabled:opacity-50 cursor-pointer"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              <span>{deletingNotifId === n.id ? 'মুছছে...' : 'মুছুন'}</span>
+                            </button>
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-                            {formatTimestamp(n.createdAt)}
-                          </span>
-                          <button
-                            type="button"
-                            disabled={deletingNotifId === n.id}
-                            onClick={() => handleDeleteCitizenNotification(n)}
-                            title="নোটিফিকেশন মুছুন"
-                            className="inline-flex items-center gap-1 rounded-lg border border-rose-400/30 bg-rose-500/10 px-2 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/25 disabled:opacity-50 cursor-pointer"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                            <span>{deletingNotifId === n.id ? 'মুছছে...' : 'মুছুন'}</span>
-                          </button>
-                        </div>
+                        <p className="mt-2 whitespace-pre-line text-xs sm:text-sm leading-relaxed text-slate-200">
+                          {n.message}
+                        </p>
                       </div>
-                      <p className="mt-2 whitespace-pre-line text-xs sm:text-sm leading-relaxed text-slate-200">
-                        {n.message}
-                      </p>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
           )}
 
           {/* ========================================================== */}
-          {/* HELP & SUPPORT TAB                                         */}
+          {/* HELP & SUPPORT TAB (Interactive Ticket System - 3.10)      */}
           {/* ========================================================== */}
           {activeTab === 'support' && (
-            <div className="flex-1 min-h-0 overflow-y-auto space-y-4">
-              <div className="mx-auto max-w-3xl glass-card-cyan rounded-2xl p-6 flex flex-col sm:flex-row items-center gap-5">
-                <SupportOfficerIllustration className="h-28 w-28" />
-                <div className="space-y-2 text-center sm:text-left">
-                  <h2 className="text-lg font-bold text-white">সহায়তা ও নিরাপদ বিতরণ নির্দেশিকা</h2>
-                  <p className="text-xs sm:text-sm leading-relaxed text-slate-200">
-                    আপনার স্মার্ট কার্ড, প্রোফাইল ছবি আপডেট, NID তথ্য সংশোধন বা বিতরণ সময়সূচি সংক্রান্ত কোনো সহায়তা প্রয়োজন হলে আপনার নিকটস্থ ওয়ার্ড বিতরণ কেন্দ্র বা সাব-অ্যাডমিন অফিসারের সাথে যোগাযোগ করুন।
-                  </p>
-                  <div className="flex flex-wrap justify-center sm:justify-start gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => navigateTo('card')}
-                      className="btn-3d-emerald rounded-xl px-4 py-2 text-xs font-bold text-white cursor-pointer"
-                    >
-                      আমার স্মার্ট কার্ড দেখুন
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => navigateTo('schedule')}
-                      className="btn-3d-blue rounded-xl px-4 py-2 text-xs font-bold text-white cursor-pointer"
-                    >
-                      বিতরণ সময়সূচি দেখুন
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="mx-auto max-w-3xl grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="glass-card-3d rounded-2xl p-4 space-y-1.5">
-                  <UserCheck className="h-5 w-5 text-emerald-300" />
-                  <h3 className="text-sm font-bold text-white">১. অনুমোদনের পর কার্ড</h3>
-                  <p className="text-xs text-slate-300">
-                    NID যাচাই সম্পন্ন হলে আপনার ছবিসহ ডিজিটাল QR স্মার্ট কার্ড প্রিন্ট ও ব্যবহারযোগ্য হবে।
-                  </p>
-                </div>
-                <div className="glass-card-3d rounded-2xl p-4 space-y-1.5">
-                  <ShieldCheck className="h-5 w-5 text-cyan-300" />
-                  <h3 className="text-sm font-bold text-white">২. এক-বার উপস্থিতি</h3>
-                  <p className="text-xs text-slate-300">
-                    প্রতি বিতরণ দিবসে একজন সদস্য কেবল একবারই পণ্য গ্রহণ করতে পারবেন।
-                  </p>
-                </div>
-                <div className="glass-card-3d rounded-2xl p-4 space-y-1.5">
-                  <Bell className="h-5 w-5 text-amber-300" />
-                  <h3 className="text-sm font-bold text-white">৩. তাৎক্ষণিক বার্তা</h3>
-                  <p className="text-xs text-slate-300">
-                    পণ্য গ্রহণ কনফার্ম হওয়ার সাথে সাথেই অ্যাপে রশিদ ও নোটিফিকেশন পাবেন।
-                  </p>
-                </div>
-              </div>
+            <div className="flex-1 min-h-0 overflow-y-auto">
+              <CitizenSupportPanel
+                userUid={userUid}
+                userEmail={userEmail}
+                citizenName={citizenDisplayName}
+                beneficiary={effectiveBeneficiary}
+                tickets={supportTickets}
+                isAdminPreview={isAdminPreview}
+                onTicketCreated={(msg) => {
+                  onRefreshWorkflow?.();
+                  showToast(msg);
+                }}
+                onNavigateCard={() => navigateTo('card')}
+                onNavigateSchedule={() => navigateTo('schedule')}
+              />
             </div>
           )}
         </main>

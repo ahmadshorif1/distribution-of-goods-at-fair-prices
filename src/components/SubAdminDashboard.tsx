@@ -67,6 +67,7 @@ import {
   type SmsLog,
   type StockLog,
   type SubAdminPermissions,
+  type SupportTicket,
 } from '../types';
 import {
   buildQrPayload,
@@ -77,11 +78,16 @@ import {
   generateQrToken,
   normalizeEmail,
 } from '../utils/helpers';
+import { matchAndRankBeneficiaries } from '../utils/beneficiarySearch';
 import { BrandMark } from './BrandMark';
 import { DigitalIdCard } from './DigitalIdCard';
 import { PWAInstallButton } from './PWAInstallButton';
 import { QrScannerPanel } from './QrScannerPanel';
 import { EditBeneficiaryModal } from './EditBeneficiaryModal';
+import { StaffCitizenRequestsPanel } from './StaffCitizenRequestsPanel';
+import { StockManagementPanel } from './StockManagementPanel';
+import { BeneficiaryLimitManagerPanel } from './BeneficiaryLimitManagerPanel';
+import { CancellationHistoryPanel } from './CancellationHistoryPanel';
 import {
   Product3DPackIllustration,
   SubAdminAvatarIllustration,
@@ -91,6 +97,11 @@ import {
 import { useNotificationReadState } from '../hooks/useNotificationReadState';
 import { sendSmsAndLog } from '../services/gateway';
 import { recordAuditLog } from '../services/auditService';
+import { CANCELLATION_REASON_LABELS } from '../services/inventoryLimitService';
+import { useLanguage } from '../i18n/LanguageContext';
+import { ReportExportCenterPanel } from './ReportExportCenterPanel';
+import { FraudDetectionPanel } from './FraudDetectionPanel';
+import type { BeneficiaryLimitConfig, BeneficiaryMonthlyUsage, FraudAlert } from '../types';
 
 export type SubAdminTab =
   | 'overview'
@@ -124,6 +135,13 @@ interface SubAdminDashboardProps {
   notifications: AppNotification[];
   stockLogs?: StockLog[];
   smsLogs?: SmsLog[];
+  supportTickets?: SupportTicket[];
+  fraudAlerts?: FraudAlert[];
+  onRefreshSecurityData?: () => void;
+  beneficiaryLimits?: BeneficiaryLimitConfig[];
+  beneficiaryUsage?: BeneficiaryMonthlyUsage[];
+  onRefreshWorkflow?: () => void;
+  onRefreshInventory?: () => void;
   onLogout: () => void;
 }
 
@@ -147,6 +165,13 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
   notifications,
   stockLogs = [],
   smsLogs = [],
+  supportTickets = [],
+  fraudAlerts = [],
+  onRefreshSecurityData,
+  beneficiaryLimits = [],
+  beneficiaryUsage = [],
+  onRefreshWorkflow,
+  onRefreshInventory,
   onLogout,
 }) => {
   const effectivePerms: SubAdminPermissions = useMemo(
@@ -167,16 +192,21 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
   const canLockScheduleNow = isAdminPreview || effectivePerms.canManageScheduleLock === true;
 
   const [activeTab, setActiveTab] = useState<SubAdminTab>('overview');
+  const [benSubView, setBenSubView] = useState<'list' | 'limits'>('list');
+  const [prodSubView, setProdSubView] = useState<'cards' | 'stock'>('cards');
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [lang, setLang] = useState<'bn' | 'en'>('bn');
+  const { lang, toggleLang } = useLanguage();
   const [notifMenuOpen, setNotifMenuOpen] = useState(false);
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
   const [globalSearch, setGlobalSearch] = useState('');
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
 
   const [statusFilter, setStatusFilter] = useState<
     'all' | 'pending' | 'approved' | 'rejected' | 'correction' | 'suspended'
   >('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [benSearchCommitted, setBenSearchCommitted] = useState(false);
+  const [benSearchDropdownOpen, setBenSearchDropdownOpen] = useState(false);
   const [showAddBeneficiary, setShowAddBeneficiary] = useState(false);
   const [previewCardUser, setPreviewCardUser] = useState<Beneficiary | null>(null);
   const [profileDetailUser, setProfileDetailUser] = useState<Beneficiary | null>(null);
@@ -359,11 +389,24 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
     setSidebarOpen(false);
   };
 
+  const globalSearchMatches = useMemo(
+    () =>
+      globalSearch.trim()
+        ? matchAndRankBeneficiaries(areaBeneficiaries, globalSearch).slice(0, 8)
+        : [],
+    [areaBeneficiaries, globalSearch]
+  );
+
   const handleGlobalSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!globalSearch.trim()) return;
-    setSearchQuery(globalSearch.trim());
+    const trimmed = globalSearch.trim();
+    if (!trimmed) return;
+    setSearchQuery(trimmed);
+    setBenSearchCommitted(true);
+    setBenSearchDropdownOpen(false);
+    setGlobalSearchOpen(false);
     setStatusFilter('all');
+    setBenSubView('list');
     setActiveTab('beneficiaries');
   };
 
@@ -394,29 +437,23 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
   }, [beneficiaries, schedules]);
 
   const effectiveFilter = activeTab === 'requests' ? 'pending' : statusFilter;
-  const filteredBeneficiaries = areaBeneficiaries.filter((b) => {
-    const matchesStatus =
-      effectiveFilter === 'all' ||
-      (effectiveFilter === 'correction'
-        ? b.correctionRequested === true
-        : effectiveFilter === 'suspended'
-          ? b.isSuspended === true
-          : b.status === effectiveFilter);
-    const matchesWard =
-      !selectedWardFilter || (b.ward || '').trim() === selectedWardFilter;
-    const matchesCenter =
-      !selectedCenterFilter || (b.center || '').trim() === selectedCenterFilter;
-    const q = searchQuery.trim().toLowerCase();
-    const matchesSearch =
-      !q ||
-      b.name.toLowerCase().includes(q) ||
-      b.nidNumber.includes(q) ||
-      b.phone.includes(q) ||
-      b.cardNumber.toLowerCase().includes(q) ||
-      (b.ward || '').toLowerCase().includes(q) ||
-      (b.center || '').toLowerCase().includes(q);
-    return matchesStatus && matchesWard && matchesCenter && matchesSearch;
-  });
+  const filteredBeneficiaries = useMemo(() => {
+    const base = areaBeneficiaries.filter((b) => {
+      const matchesStatus =
+        effectiveFilter === 'all' ||
+        (effectiveFilter === 'correction'
+          ? b.correctionRequested === true
+          : effectiveFilter === 'suspended'
+            ? b.isSuspended === true
+            : b.status === effectiveFilter);
+      const matchesWard =
+        !selectedWardFilter || (b.ward || '').trim() === selectedWardFilter;
+      const matchesCenter =
+        !selectedCenterFilter || (b.center || '').trim() === selectedCenterFilter;
+      return matchesStatus && matchesWard && matchesCenter;
+    });
+    return searchQuery.trim() ? matchAndRankBeneficiaries(base, searchQuery) : base;
+  }, [areaBeneficiaries, effectiveFilter, selectedWardFilter, selectedCenterFilter, searchQuery]);
 
   // -------------------------------------------------------
   // Photo Compression Handlers
@@ -1224,10 +1261,116 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                 <input
                   type="text"
                   value={globalSearch}
-                  onChange={(e) => setGlobalSearch(e.target.value)}
-                  placeholder={t('গ্রাহক, NID বা ফোন নম্বর খুঁজুন...', 'Search user, NID or phone...')}
-                  className="w-full h-8 rounded-full border border-cyan-400/35 bg-[#0A1A42]/95 pl-8 pr-3 py-1 text-xs text-white placeholder:text-slate-400 focus:border-cyan-300 focus:outline-none"
+                  onFocus={() => setGlobalSearchOpen(true)}
+                  onBlur={() => setTimeout(() => setGlobalSearchOpen(false), 160)}
+                  onChange={(e) => {
+                    setGlobalSearch(e.target.value);
+                    setGlobalSearchOpen(true);
+                  }}
+                  placeholder={t('গ্রাহক, কার্ড, NID বা ফোন খুঁজুন...', 'Search user, card, NID or phone...')}
+                  className="w-full h-8 rounded-full border border-cyan-400/35 bg-[#0A1A42]/95 pl-8 pr-[76px] py-1 text-xs text-white placeholder:text-slate-400 focus:border-cyan-300 focus:outline-none"
                 />
+                {globalSearch && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setGlobalSearch('');
+                      setGlobalSearchOpen(false);
+                    }}
+                    aria-label="সার্চ মুছুন"
+                    className="absolute right-[54px] top-1/2 -translate-y-1/2 flex h-5 w-5 items-center justify-center rounded-full text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  className="absolute right-1 top-1/2 -translate-y-1/2 inline-flex h-6 items-center gap-1 rounded-full bg-cyan-500/90 hover:bg-cyan-400 px-2.5 text-[11px] font-bold text-[#041029] transition cursor-pointer"
+                >
+                  <span>{t('সার্চ', 'Go')}</span>
+                </button>
+
+                {globalSearchOpen && globalSearch.trim().length > 0 && (
+                  <div className="absolute left-0 right-0 top-full mt-1.5 z-50 overflow-hidden rounded-2xl border border-cyan-400/40 bg-[#071538]/98 shadow-[0_18px_45px_rgba(2,8,28,0.85)] backdrop-blur-xl">
+                    <div className="flex items-center justify-between border-b border-cyan-400/20 px-3 py-1.5 text-[11px] text-cyan-200">
+                      <span>
+                        তাৎক্ষণিক ফলাফল: <strong>{globalSearchMatches.length}</strong> জন
+                        {matchAndRankBeneficiaries(areaBeneficiaries, globalSearch).length > 8
+                          ? ` (মোট ${matchAndRankBeneficiaries(areaBeneficiaries, globalSearch).length})`
+                          : ''}
+                      </span>
+                      <span className="text-[10px] text-slate-400">Enter / সার্চ চাপুন</span>
+                    </div>
+                    {globalSearchMatches.length === 0 ? (
+                      <div className="px-3 py-3 text-center text-xs text-slate-400">
+                        “{globalSearch.trim()}” দিয়ে আপনার এলাকায় কোনো গ্রাহক পাওয়া যায়নি
+                      </div>
+                    ) : (
+                      <div className="max-h-72 overflow-y-auto divide-y divide-cyan-400/10">
+                        {globalSearchMatches.slice(0, 6).map((b) => {
+                          const statusBadge = b.isSuspended
+                            ? { label: 'স্থগিত', cls: 'bg-rose-500/20 text-rose-200 border-rose-400/35' }
+                            : b.status === 'approved'
+                              ? { label: 'অনুমোদিত', cls: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/35' }
+                              : b.status === 'rejected'
+                                ? { label: 'বাতিল', cls: 'bg-rose-500/20 text-rose-200 border-rose-400/35' }
+                                : { label: 'অপেক্ষমাণ', cls: 'bg-amber-500/20 text-amber-200 border-amber-400/35' };
+                          return (
+                            <button
+                              key={b.nidNumber}
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => {
+                                setSearchQuery(b.nidNumber);
+                                setGlobalSearch(b.cardNumber || b.nidNumber);
+                                setBenSearchCommitted(true);
+                                setBenSearchDropdownOpen(false);
+                                setGlobalSearchOpen(false);
+                                setStatusFilter('all');
+                                setBenSubView('list');
+                                setActiveTab('beneficiaries');
+                              }}
+                              className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left hover:bg-cyan-500/15 transition cursor-pointer"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate text-xs font-semibold text-white">
+                                  {b.name}
+                                </p>
+                                <p className="truncate text-[10px] text-slate-300">
+                                  কার্ড: {b.cardNumber || '—'} • NID: {b.nidNumber} • {b.phone}
+                                  {b.ward ? ` • ওয়ার্ড ${b.ward}` : ''}
+                                </p>
+                              </div>
+                              <span
+                                className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${statusBadge.cls}`}
+                              >
+                                {statusBadge.label}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <button
+                      type="submit"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setSearchQuery(globalSearch.trim());
+                        setBenSearchCommitted(true);
+                        setBenSearchDropdownOpen(false);
+                        setGlobalSearchOpen(false);
+                        setStatusFilter('all');
+                        setBenSubView('list');
+                        setActiveTab('beneficiaries');
+                      }}
+                      className="flex w-full items-center justify-center gap-1.5 border-t border-cyan-400/25 bg-cyan-500/15 px-3 py-2 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+                    >
+                      <Search className="h-3 w-3" />
+                      <span>সকল ফলাফল দেখুন (সার্চ করুন)</span>
+                    </button>
+                  </div>
+                )}
               </form>
             </div>
 
@@ -1347,7 +1490,7 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
 
               <button
                 type="button"
-                onClick={() => setLang((prev) => (prev === 'bn' ? 'en' : 'bn'))}
+                onClick={toggleLang}
                 className="hidden sm:inline-flex h-8 items-center gap-1 rounded-lg border border-cyan-400/35 bg-[#0D1D48] px-2.5 py-1 text-xs font-medium text-slate-100 hover:bg-sky-900/40 cursor-pointer"
               >
                 <Globe className="h-3.5 w-3.5 text-cyan-400" />
@@ -1659,11 +1802,7 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                         <QRCodeSVG
                           value={
                             activePreviewBeneficiary
-                              ? buildQrPayload(
-                                  activePreviewBeneficiary.nidNumber,
-                                  activePreviewBeneficiary.cardNumber,
-                                  activePreviewBeneficiary.qrToken
-                                )
+                              ? buildQrPayload(activePreviewBeneficiary.qrToken)
                               : 'FAIRPRICE-VERIFY-SCANNER-READY'
                           }
                           size={64}
@@ -2080,6 +2219,10 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                 beneficiaries={beneficiaries}
                 distributions={distributions}
                 products={products}
+                beneficiaryLimits={beneficiaryLimits}
+                beneficiaryUsage={beneficiaryUsage}
+                monthlyFrequency={settings.monthlyFrequency}
+                onRefreshInventory={onRefreshInventory}
                 smsGatewayEnabled={settings.smsGatewayEnabled}
                 smsProviderName={settings.smsProviderName}
                 staffEmail={staffEmail}
@@ -2103,6 +2246,53 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
           {/* ========================================================== */}
           {(activeTab === 'requests' || activeTab === 'beneficiaries') && (
             <div className="space-y-4">
+              {activeTab === 'beneficiaries' && (
+                <div className="glass-card-3d inline-flex flex-wrap items-center gap-1 rounded-xl p-1">
+                  <button
+                    type="button"
+                    onClick={() => setBenSubView('list')}
+                    className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                      benSubView === 'list'
+                        ? 'btn-3d-blue text-white'
+                        : 'text-slate-300 hover:bg-white/5'
+                    }`}
+                  >
+                    গ্রাহক তালিকা ({areaBeneficiaries.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBenSubView('limits')}
+                    className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                      benSubView === 'limits'
+                        ? 'btn-3d-emerald text-white'
+                        : 'text-slate-300 hover:bg-white/5'
+                    }`}
+                  >
+                    গ্রাহকের লিমিট ও যোগ্যতা
+                  </button>
+                </div>
+              )}
+
+              {activeTab === 'beneficiaries' && benSubView === 'limits' ? (
+                <BeneficiaryLimitManagerPanel
+                  actorRole="sub_admin"
+                  actorEmail={staffEmail}
+                  beneficiaries={beneficiaries}
+                  products={products}
+                  schedules={areaSchedules}
+                  distributions={distributions}
+                  beneficiaryLimits={beneficiaryLimits}
+                  beneficiaryUsage={beneficiaryUsage}
+                  monthlyFrequency={settings.monthlyFrequency}
+                  restrictedWard={scopedWard || undefined}
+                  onRefreshInventory={onRefreshInventory}
+                  onNotify={(_type, text) => {
+                    setFeedbackBanner(text);
+                    setTimeout(() => setFeedbackBanner(null), 4500);
+                  }}
+                />
+              ) : (
+                <>
               {settings.adminOnlyFinalApproval && !isAdminPreview && (
                 <div className="flex items-center gap-2 rounded-xl border border-amber-400/40 bg-amber-500/15 px-3.5 py-2 text-xs text-amber-100">
                   <AlertCircle className="h-4 w-4 text-amber-300 shrink-0" />
@@ -2390,16 +2580,134 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
               <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 items-start">
                 {/* Left Column: Search + Ward/Center Filter Chip + Left-Action Beneficiary Cards */}
                 <div className="lg:col-span-7 space-y-3">
-                  <div className="relative">
-                    <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-cyan-300" />
-                    <input
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="নাম, NID নম্বর, ফোন, ওয়ার্ড বা কেন্দ্র দিয়ে খুঁজুন..."
-                      className={`${darkInput} pl-10`}
-                    />
-                  </div>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      setBenSearchCommitted(true);
+                      setBenSearchDropdownOpen(false);
+                    }}
+                    className="relative"
+                  >
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <div className="relative flex-1">
+                        <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-cyan-300" />
+                        <input
+                          type="text"
+                          value={searchQuery}
+                          onFocus={() => {
+                            if (searchQuery.trim() && !benSearchCommitted) {
+                              setBenSearchDropdownOpen(true);
+                            }
+                          }}
+                          onBlur={() => setTimeout(() => setBenSearchDropdownOpen(false), 160)}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setSearchQuery(val);
+                            setBenSearchCommitted(false);
+                            setBenSearchDropdownOpen(val.trim().length > 0);
+                          }}
+                          placeholder="কার্ড/আইডি, নাম, NID, ফোন, ওয়ার্ড বা কেন্দ্র লিখুন (বাংলা/ইংরেজি)..."
+                          className={`${darkInput} pl-10 pr-9`}
+                        />
+                        {searchQuery && (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              setSearchQuery('');
+                              setBenSearchCommitted(false);
+                              setBenSearchDropdownOpen(false);
+                            }}
+                            aria-label="সার্চ মুছুন"
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 flex h-6 w-6 items-center justify-center rounded-lg text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      <button
+                        type="submit"
+                        className="btn-3d-blue inline-flex min-h-[42px] shrink-0 items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                      >
+                        <Search className="h-3.5 w-3.5" />
+                        <span>সার্চ করুন</span>
+                      </button>
+                    </div>
+
+                    {benSearchDropdownOpen && !benSearchCommitted && searchQuery.trim().length > 0 && filteredBeneficiaries.length > 0 && (
+                      <div className="absolute left-0 right-0 top-full mt-1.5 z-30 overflow-hidden rounded-xl border border-cyan-400/40 bg-[#07163B]/98 shadow-[0_14px_36px_rgba(2,8,28,0.85)] backdrop-blur-xl">
+                        <div className="flex items-center justify-between border-b border-cyan-400/20 px-3 py-1.5 text-[11px] text-cyan-200">
+                          <span>সম্ভাব্য মিল ({filteredBeneficiaries.length} জন) — নির্বাচন করুন বা ‘সার্চ করুন’ চাপুন</span>
+                        </div>
+                        <div className="max-h-56 overflow-y-auto divide-y divide-cyan-400/10">
+                          {filteredBeneficiaries.slice(0, 6).map((b) => (
+                            <button
+                              key={b.nidNumber}
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => {
+                                setSearchQuery(b.cardNumber || b.nidNumber);
+                                setBenSearchCommitted(true);
+                                setBenSearchDropdownOpen(false);
+                              }}
+                              className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left hover:bg-cyan-500/15 transition cursor-pointer"
+                            >
+                              <div className="min-w-0">
+                                <p className="truncate text-xs font-semibold text-white">{b.name}</p>
+                                <p className="truncate text-[11px] text-slate-300">
+                                  কার্ড: {b.cardNumber || '—'} • NID: {b.nidNumber} • ফোন: {b.phone}
+                                </p>
+                              </div>
+                              <span className="shrink-0 rounded-md border border-cyan-400/35 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-semibold text-cyan-200">
+                                দেখুন
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </form>
+
+                  {searchQuery.trim().length > 0 && (
+                    <div
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                        benSearchCommitted
+                          ? 'border-cyan-400/55 bg-cyan-500/15 text-cyan-100'
+                          : 'border-sky-400/30 bg-[#0A1C47]/80 text-sky-100'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        {benSearchCommitted ? (
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
+                        ) : (
+                          <Search className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                        )}
+                        <span className="truncate">
+                          {benSearchCommitted ? (
+                            <>
+                              চূড়ান্ত ফলাফল: <strong>{filteredBeneficiaries.length}</strong> জন গ্রাহক পাওয়া গেছে (“{searchQuery.trim()}”)
+                            </>
+                          ) : (
+                            <>
+                              তাৎক্ষণিক সার্চ: <strong>{filteredBeneficiaries.length}</strong> জন মিলছে — চূড়ান্ত করতে <strong>‘সার্চ করুন’</strong> চাপুন
+                            </>
+                          )}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery('');
+                          setBenSearchCommitted(false);
+                          setBenSearchDropdownOpen(false);
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/20 bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/20 cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                        <span>{benSearchCommitted ? 'সব দেখুন / রিসেট' : 'রিসেট'}</span>
+                      </button>
+                    </div>
+                  )}
 
                   {(selectedWardFilter || selectedCenterFilter) && (
                     <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -2743,6 +3051,8 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                   </div>
                 </div>
               </div>
+                </>
+              )}
             </div>
           )}
 
@@ -2785,6 +3095,11 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                                   বিতরণ সম্পন্ন
                                 </span>
                               )}
+                              {sch.rescheduledFromId && (
+                                <span className="rounded-md border border-cyan-400/45 bg-cyan-500/20 px-2 py-0.5 text-[10px] font-bold text-cyan-200">
+                                  পুনঃনির্ধারিত
+                                </span>
+                              )}
                             </div>
                             <p className="mt-0.5 text-xs text-cyan-200/80">
                               {sch.distributionDate} · {sch.dayName} · {sch.timeRange}
@@ -2799,10 +3114,25 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                                   : sch.location}
                               </span>
                             </p>
-                            {sch.status === 'cancelled' && sch.cancellationReason && (
-                              <p className="mt-1 text-xs text-rose-300">
-                                কারণ: {sch.cancellationReason}
-                              </p>
+                            {sch.status === 'cancelled' && (sch.cancellationReason || sch.cancellationCategory || sch.cancellationDetails) && (
+                              <div className="mt-1.5 rounded-lg border border-rose-400/35 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-200 space-y-0.5">
+                                {sch.cancellationCategory && (
+                                  <span className="inline-block rounded bg-rose-500/25 px-1.5 py-0.5 text-[10px] font-bold text-rose-100">
+                                    {CANCELLATION_REASON_LABELS[sch.cancellationCategory]}
+                                  </span>
+                                )}
+                                {sch.cancellationReason && <p>কারণ: {sch.cancellationReason}</p>}
+                                {sch.cancellationDetails && (
+                                  <p className="text-[11px] text-rose-200/80">{sch.cancellationDetails}</p>
+                                )}
+                              </div>
+                            )}
+                            {sch.status === 'cancelled' && sch.rescheduledDate && (
+                              <div className="mt-1.5 rounded-lg border border-cyan-400/40 bg-cyan-500/15 px-2.5 py-1.5 text-[11px] text-cyan-100">
+                                <strong>নতুন নির্ধারিত তারিখ:</strong> {sch.rescheduledDate}
+                                {sch.rescheduledTimeRange ? ` · ${sch.rescheduledTimeRange}` : ''}
+                                {sch.rescheduledLocation ? ` · ${sch.rescheduledLocation}` : ''}
+                              </div>
                             )}
                           </div>
                           <div className="text-right">
@@ -2894,6 +3224,12 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                   })}
                 </div>
               )}
+
+              <CancellationHistoryPanel
+                schedules={areaSchedules}
+                distributions={distributions}
+                actorRole="sub_admin"
+              />
             </div>
           )}
 
@@ -2902,6 +3238,49 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
           {/* ========================================================== */}
           {activeTab === 'products' && (
             <div className="space-y-5">
+              <div className="glass-card-3d inline-flex flex-wrap items-center gap-1 rounded-xl p-1">
+                <button
+                  type="button"
+                  onClick={() => setProdSubView('cards')}
+                  className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                    prodSubView === 'cards'
+                      ? 'btn-3d-blue text-white'
+                      : 'text-slate-300 hover:bg-white/5'
+                  }`}
+                >
+                  পণ্য তালিকা ({products.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setProdSubView('stock')}
+                  className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                    prodSubView === 'stock'
+                      ? 'btn-3d-emerald text-white'
+                      : 'text-slate-300 hover:bg-white/5'
+                  }`}
+                >
+                  এলাকার স্টক ও ইতিহাস
+                </button>
+              </div>
+
+              {prodSubView === 'stock' ? (
+                <StockManagementPanel
+                  actorRole="sub_admin"
+                  actorEmail={staffEmail}
+                  products={products}
+                  stockLogs={stockLogs}
+                  schedules={areaSchedules}
+                  distributions={distributions}
+                  restrictedWard={scopedWard || undefined}
+                  onRefreshInventory={onRefreshInventory}
+                  onOpenScanner={() => setActiveTab('scanner')}
+                  onNotify={(_type, text) => {
+                    setFeedbackBanner(text);
+                    setTimeout(() => setFeedbackBanner(null), 4500);
+                  }}
+                />
+              ) : (
+                <>
               <div className="glass-card-emerald rounded-2xl p-5 space-y-4">
                 <div>
                   <h2 className="text-lg font-bold text-white">নির্ধারিত ন্যায্য মূল্যের পণ্য ও স্টক অবস্থা</h2>
@@ -2979,6 +3358,8 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                     ))}
                   </div>
                 </div>
+              )}
+                </>
               )}
             </div>
           )}
@@ -3178,6 +3559,29 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                   </div>
                 )}
               </div>
+
+              {/* Feature 06: Area-Scoped PDF & Excel (.xlsx) Report Export Center */}
+              <ReportExportCenterPanel
+                actorRole="sub_admin"
+                actorEmail={staffEmail}
+                settings={settings}
+                beneficiaries={beneficiaries}
+                products={products}
+                schedules={schedules}
+                distributions={distributions}
+                stockLogs={stockLogs}
+                beneficiaryLimits={beneficiaryLimits}
+                beneficiaryUsage={beneficiaryUsage}
+                supportTickets={supportTickets}
+                subAdmins={[]}
+                auditLogs={auditLogs}
+                restrictedWard={scopedWard || undefined}
+                canExportReports={isAdminPreview || effectivePerms.canExportReports !== false}
+                onNotify={(msg) => {
+                  setFeedbackBanner(msg);
+                  setTimeout(() => setFeedbackBanner(null), 4500);
+                }}
+              />
             </div>
           )}
 
@@ -3356,34 +3760,70 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
           {/* HELP & SECURITY GUIDELINES TAB                             */}
           {/* ========================================================== */}
           {activeTab === 'support' && (
-            <div className="glass-card-cyan rounded-2xl p-6 space-y-4 max-w-4xl">
-              <div className="flex items-center gap-3">
-                <SupportOfficerIllustration className="h-16 w-16" />
-                <div>
-                  <h2 className="text-lg font-bold text-white">
-                    সাব-অ্যাডমিন কার্যপদ্ধতি ও নিরাপত্তা নির্দেশিকা
-                  </h2>
-                  <p className="text-xs text-cyan-200">
-                    মাঠ পর্যায়ে স্বচ্ছ ও ডুপ্লিকেটমুক্ত পণ্য বিতরণ নিশ্চিত করার ধাপসমূহ
-                  </p>
+            <div className="space-y-4 max-w-4xl">
+              <StaffCitizenRequestsPanel
+                actorRole="sub_admin"
+                staffEmail={staffEmail}
+                supportTickets={supportTickets}
+                restrictedWard={scopedWard || undefined}
+                canManageComplaints={isAdminPreview || effectivePerms.canManageComplaints !== false}
+                onChanged={(msg) => {
+                  onRefreshWorkflow?.();
+                  setFeedbackBanner(msg);
+                  setTimeout(() => setFeedbackBanner(null), 4500);
+                }}
+              />
+
+              {/* Feature 10: Area-Scoped Security & Fraud Alerts + Manual Report */}
+              <FraudDetectionPanel
+                actorRole="sub_admin"
+                actorEmail={staffEmail}
+                settings={settings}
+                beneficiaries={beneficiaries}
+                distributions={distributions}
+                stockLogs={stockLogs}
+                beneficiaryLimits={beneficiaryLimits}
+                products={products}
+                auditLogs={auditLogs}
+                fraudAlerts={fraudAlerts}
+                restrictedWard={scopedWard || undefined}
+                canViewSecurityAlerts={isAdminPreview || effectivePerms.canViewSecurityAlerts !== false}
+                onRefreshAlerts={onRefreshSecurityData}
+                onNotify={(msg) => {
+                  setFeedbackBanner(msg);
+                  setTimeout(() => setFeedbackBanner(null), 4500);
+                }}
+              />
+
+              <div className="glass-card-cyan rounded-2xl p-6 space-y-4">
+                <div className="flex items-center gap-3">
+                  <SupportOfficerIllustration className="h-16 w-16" />
+                  <div>
+                    <h2 className="text-lg font-bold text-white">
+                      সাব-অ্যাডমিন কার্যপদ্ধতি ও নিরাপত্তা নির্দেশিকা
+                    </h2>
+                    <p className="text-xs text-cyan-200">
+                      মাঠ পর্যায়ে স্বচ্ছ ও ডুপ্লিকেটমুক্ত পণ্য বিতরণ নিশ্চিত করার ধাপসমূহ
+                    </p>
+                  </div>
                 </div>
-              </div>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs text-slate-200">
-                <div className="rounded-xl border border-cyan-400/25 bg-[#081538]/90 p-4 space-y-1">
-                  <p className="font-bold text-white">১. ওয়েটিং লিস্ট যাচাই</p>
-                  <p>গ্রাহকের মূল NID কার্ড দেখে নাম, পিতা, মাতা ও নম্বর মিলিয়ে আবেদন অনুমোদন (Approve) বা কারণ উল্লেখ করে বাতিল (Reject) করুন।</p>
-                </div>
-                <div className="rounded-xl border border-emerald-400/25 bg-[#081538]/90 p-4 space-y-1">
-                  <p className="font-bold text-white">২. দিন লক / আনলক নিয়ন্ত্রণ</p>
-                  <p>শুধু চলমান বিতরণ দিবসটি আনলক রাখুন এবং দিন শেষে পুনরায় লক করে দিন যাতে কোনোভাবেই ভুল তারিখে স্ক্যান না হয়।</p>
-                </div>
-                <div className="rounded-xl border border-amber-400/25 bg-[#081538]/90 p-4 space-y-1">
-                  <p className="font-bold text-white">৩. QR স্ক্যান ও ডুপ্লিকেট সুরক্ষা</p>
-                  <p>একই তারিখে একজন গ্রাহক একবারের বেশি পণ্য নিতে চাইলে সিস্টেম স্বয়ংক্রিয়ভাবে ব্লক করবে এবং প্রথমবার কনফার্ম হলে গ্রাহকের অ্যাপে নোটিফিকেশন পাঠাবে।</p>
-                </div>
-                <div className="rounded-xl border border-violet-400/25 bg-[#081538]/90 p-4 space-y-1">
-                  <p className="font-bold text-white">৪. প্রিন্টযোগ্য স্মার্ট কার্ড ও ছবি</p>
-                  <p>অনুমোদিত সকল গ্রাহকের ছবি, ব্র্যান্ড লোগো ও QR কোডযুক্ত কার্ড সরাসরি প্রিন্ট বা ডাউনলোড করে দেওয়া যাবে।</p>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs text-slate-200">
+                  <div className="rounded-xl border border-cyan-400/25 bg-[#081538]/90 p-4 space-y-1">
+                    <p className="font-bold text-white">১. ওয়েটিং লিস্ট যাচাই</p>
+                    <p>গ্রাহকের মূল NID কার্ড দেখে নাম, পিতা, মাতা ও নম্বর মিলিয়ে আবেদন অনুমোদন (Approve) বা কারণ উল্লেখ করে বাতিল (Reject) করুন।</p>
+                  </div>
+                  <div className="rounded-xl border border-emerald-400/25 bg-[#081538]/90 p-4 space-y-1">
+                    <p className="font-bold text-white">২. দিন লক / আনলক নিয়ন্ত্রণ</p>
+                    <p>শুধু চলমান বিতরণ দিবসটি আনলক রাখুন এবং দিন শেষে পুনরায় লক করে দিন যাতে কোনোভাবেই ভুল তারিখে স্ক্যান না হয়।</p>
+                  </div>
+                  <div className="rounded-xl border border-amber-400/25 bg-[#081538]/90 p-4 space-y-1">
+                    <p className="font-bold text-white">৩. QR স্ক্যান ও ডুপ্লিকেট সুরক্ষা</p>
+                    <p>একই তারিখে একজন গ্রাহক একবারের বেশি পণ্য নিতে চাইলে সিস্টেম স্বয়ংক্রিয়ভাবে ব্লক করবে এবং প্রথমবার কনফার্ম হলে গ্রাহকের অ্যাপে নোটিফিকেশন পাঠাবে।</p>
+                  </div>
+                  <div className="rounded-xl border border-violet-400/25 bg-[#081538]/90 p-4 space-y-1">
+                    <p className="font-bold text-white">৪. প্রিন্টযোগ্য স্মার্ট কার্ড ও ছবি</p>
+                    <p>অনুমোদিত সকল গ্রাহকের ছবি, ব্র্যান্ড লোগো ও QR কোডযুক্ত কার্ড সরাসরি প্রিন্ট বা ডাউনলোড করে দেওয়া যাবে।</p>
+                  </div>
                 </div>
               </div>
             </div>

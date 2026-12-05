@@ -33,22 +33,54 @@ import {
   type AdminProfile,
   type AppNotification,
   type AuditLogEntry,
+  type BackupHistoryEntry,
   type Beneficiary,
+  type BeneficiaryLimitConfig,
+  type BeneficiaryMonthlyUsage,
   type CitizenAccount,
   type DistributionRecord,
   type DistributionSchedule,
+  type FraudAlert,
   type Product,
+  type ProfileChangeRequest,
   type ProgramSettings,
   type SmsLog,
   type StockLog,
   type SubAdminPermissions,
   type SubAdminUser,
+  type SupportTicket,
   type UserRole,
   type Expense,
 } from './types';
-import { normalizeBdPhone, normalizeDigits, normalizeEmail } from './utils/helpers';
-import { hashPasswordOnServer } from './services/gateway';
+import {
+  generateCardNumber,
+  generateQrToken,
+  normalizeBdPhone,
+  normalizeDigits,
+  normalizeEmail,
+} from './utils/helpers';
+import { hashPasswordOnServer, verifyPasswordOnServer } from './services/gateway';
 import { mergeAuditLogs, readLocalAuditLogs, recordAuditLog } from './services/auditService';
+import { mergeBackupHistory, readLocalBackupHistory } from './services/backupService';
+import { mergeFraudAlerts, readLocalFraudAlerts } from './services/fraudDetectionService';
+import {
+  mergeProfileChangeRequests,
+  mergeSupportTickets,
+  readCitizenOfflineSnapshot,
+  readLocalProfileChangeRequests,
+  readLocalSupportTickets,
+  saveCitizenOfflineSnapshot,
+} from './services/citizenWorkflowService';
+import {
+  applyLocalProductMeta,
+  applyLocalScheduleMeta,
+  mergeBeneficiaryLimits,
+  mergeBeneficiaryUsage,
+  mergeStockLogs,
+  readLocalBeneficiaryLimits,
+  readLocalBeneficiaryUsage,
+  readLocalStockLogsExt,
+} from './services/inventoryLimitService';
 import { cacheOfflineVerificationData } from './hooks/useOfflineScanQueue';
 import { BrandMark } from './components/BrandMark';
 import { CitizenPortal, type CitizenTab } from './components/CitizenPortal';
@@ -129,7 +161,23 @@ export default function App() {
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [subAdmins, setSubAdmins] = useState<SubAdminUser[]>([]);
   const [firestoreAuditLogs, setFirestoreAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [firestoreTickets, setFirestoreTickets] = useState<SupportTicket[]>([]);
+  const [firestoreProfileReqs, setFirestoreProfileReqs] = useState<ProfileChangeRequest[]>([]);
+  const [firestoreBeneficiaryLimits, setFirestoreBeneficiaryLimits] = useState<
+    BeneficiaryLimitConfig[]
+  >([]);
+  const [firestoreBeneficiaryUsage, setFirestoreBeneficiaryUsage] = useState<
+    BeneficiaryMonthlyUsage[]
+  >([]);
+  const [firestoreFraudAlerts, setFirestoreFraudAlerts] = useState<FraudAlert[]>([]);
+  const [firestoreBackupHistory, setFirestoreBackupHistory] = useState<BackupHistoryEntry[]>([]);
+  const [workflowTick, setWorkflowTick] = useState(0);
+  const [inventoryTick, setInventoryTick] = useState(0);
   const [localAuditTick, setLocalAuditTick] = useState(0);
+  const [securityTick, setSecurityTick] = useState(0);
+  const [isOnline, setIsOnline] = useState(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
   const [adminProfile, setAdminProfile] = useState<AdminProfile | null>(null);
   const [subAdminProfile, setSubAdminProfile] = useState<{
     name: string;
@@ -192,6 +240,15 @@ export default function App() {
       .catch((err: unknown) => {
         setAuthError(formatAuthError(err));
       });
+
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
   }, []);
 
   // Auth listener, Role Resolution & Mandatory Citizen Sign-Up Gate
@@ -353,8 +410,51 @@ export default function App() {
 
           if (pendingStaffAuth) {
             const cleanName = pendingStaffAuth.nidName.trim();
-            const cleanNid = normalizeDigits(pendingStaffAuth.nidNumber).replace(/[^\d]/g, '').trim();
+            const cleanNid = pendingStaffAuth.nidNumber
+              ? normalizeDigits(pendingStaffAuth.nidNumber).replace(/[^\d]/g, '').trim()
+              : '';
             const cleanPhone = normalizePhoneInput(pendingStaffAuth.phone);
+            const rawPassword = pendingStaffAuth.password.trim();
+            const normalizedPwd = normalizeDigits(rawPassword);
+
+            let existingStaffAcc: Partial<CitizenAccount> | null = null;
+            try {
+              const existingAccSnap = await getDoc(doc(db, 'citizenAccounts', email));
+              if (existingAccSnap.exists()) {
+                existingStaffAcc = existingAccSnap.data() as Partial<CitizenAccount>;
+              }
+            } catch {
+              existingStaffAcc = readLocalCitizenAccount(email);
+            }
+
+            const verifyStaffPassword = async (expectedPhone?: string): Promise<boolean> => {
+              if (expectedPhone) {
+                const normExpected = normalizePhoneInput(expectedPhone);
+                if (
+                  rawPassword === normExpected ||
+                  normalizedPwd === normExpected ||
+                  normalizePhoneInput(rawPassword) === normExpected
+                ) {
+                  return true;
+                }
+              }
+              if (existingStaffAcc?.passwordHash) {
+                const check = await verifyPasswordOnServer(
+                  rawPassword,
+                  existingStaffAcc.passwordHash
+                );
+                if (check.ok && check.valid) return true;
+                if (normalizedPwd !== rawPassword) {
+                  const checkNorm = await verifyPasswordOnServer(
+                    normalizedPwd,
+                    existingStaffAcc.passwordHash
+                  );
+                  if (checkNorm.ok && checkNorm.valid) return true;
+                }
+                return false;
+              }
+              return !expectedPhone && rawPassword.length >= 6;
+            };
 
             if (resolvedRole === 'admin' && resolvedAdminProfile) {
               const mismatched: string[] = [];
@@ -364,11 +464,19 @@ export default function App() {
               ) {
                 mismatched.push('নাম');
               }
-              if (resolvedAdminProfile.nidNumber && cleanNid !== resolvedAdminProfile.nidNumber) {
+              if (
+                cleanNid &&
+                resolvedAdminProfile.nidNumber &&
+                cleanNid !== resolvedAdminProfile.nidNumber
+              ) {
                 mismatched.push('NID নম্বর');
               }
               if (resolvedAdminProfile.phone && cleanPhone !== resolvedAdminProfile.phone) {
-                mismatched.push('মোবাইল নম্বর (পাসওয়ার্ড)');
+                mismatched.push('মোবাইল নম্বর');
+              }
+              const pwdOk = await verifyStaffPassword(resolvedAdminProfile.phone);
+              if (!pwdOk) {
+                mismatched.push('পাসওয়ার্ড');
               }
 
               if (mismatched.length > 0) {
@@ -389,11 +497,19 @@ export default function App() {
               ) {
                 mismatched.push('নাম');
               }
-              if (resolvedSubAdmin.nidNumber && cleanNid !== resolvedSubAdmin.nidNumber) {
+              if (
+                cleanNid &&
+                resolvedSubAdmin.nidNumber &&
+                cleanNid !== resolvedSubAdmin.nidNumber
+              ) {
                 mismatched.push('NID নম্বর');
               }
               if (resolvedSubAdmin.phone && cleanPhone !== resolvedSubAdmin.phone) {
-                mismatched.push('মোবাইল নম্বর (পাসওয়ার্ড)');
+                mismatched.push('মোবাইল নম্বর');
+              }
+              const pwdOk = await verifyStaffPassword(resolvedSubAdmin.phone);
+              if (!pwdOk) {
+                mismatched.push('পাসওয়ার্ড');
               }
 
               if (mismatched.length > 0) {
@@ -407,22 +523,37 @@ export default function App() {
               }
             }
 
-            const hashRes = await hashPasswordOnServer(cleanPhone);
+            const resolvedStaffNid =
+              cleanNid ||
+              (resolvedRole === 'admin'
+                ? resolvedAdminProfile?.nidNumber
+                : resolvedSubAdmin?.nidNumber) ||
+              existingStaffAcc?.nidNumber ||
+              '0000000000';
+
+            const shouldHashStaffPwd =
+              pendingStaffAuth.intent === 'signup' || !existingStaffAcc?.passwordHash;
+            let staffPasswordHash = existingStaffAcc?.passwordHash || '';
+            if (shouldHashStaffPwd) {
+              const hashRes = await hashPasswordOnServer(rawPassword);
+              if (hashRes.ok && hashRes.passwordHash) {
+                staffPasswordHash = hashRes.passwordHash;
+              }
+            }
 
             staffAccountRecord = {
               id: email,
               ownerUid: firebaseUser.uid,
               ownerEmail: email,
               nidName: cleanName,
-              nidNumber: cleanNid,
+              nidNumber: resolvedStaffNid,
               phone: cleanPhone,
-              passwordHash: hashRes.ok && hashRes.passwordHash ? hashRes.passwordHash : '',
+              passwordHash: staffPasswordHash,
             };
 
-            if (staffAccountRecord.passwordHash) {
+            if (staffAccountRecord.passwordHash && shouldHashStaffPwd) {
               try {
-                const existingAccSnap = await getDoc(doc(db, 'citizenAccounts', email));
-                if (existingAccSnap.exists()) {
+                if (existingStaffAcc) {
                   await updateDoc(doc(db, 'citizenAccounts', email), {
                     nidName: staffAccountRecord.nidName,
                     nidNumber: staffAccountRecord.nidNumber,
@@ -468,71 +599,64 @@ export default function App() {
           return;
         }
 
-        // Citizen path: either active 3-field form submission (NID Name + NID Number + Phone)
-        // OR direct session resume / registered Google login
+        // Citizen path: either active 6-field Google Sign Up OR strict 3-field verified Login
         const pendingAuth = pendingCitizenAuthRef.current;
 
         if (pendingAuth) {
           pendingCitizenAuthRef.current = null;
           const cleanName = pendingAuth.nidName.trim();
-          const cleanNid = normalizeDigits(pendingAuth.nidNumber).replace(/[^\d]/g, '').trim();
           const cleanPhone = normalizePhoneInput(pendingAuth.phone);
+          const rawPassword = pendingAuth.password.trim();
+          const normalizedPwd = normalizeDigits(rawPassword);
 
-          // 1. Check if this citizen already exists in /beneficiaries (including Admin/Sub-Admin registered records)
-          let matchedBeneficiaryExists = false;
+          if (pendingAuth.intent === 'signup') {
+            const cleanNid = pendingAuth.nidNumber
+              ? normalizeDigits(pendingAuth.nidNumber).replace(/[^\d]/g, '').trim()
+              : '';
+            const cleanFather = (pendingAuth.fatherName || '').trim();
+            const cleanMother = (pendingAuth.motherName || '').trim();
 
-          // 1a. Try direct lookup by NID (succeeds if already linked to this email or uid)
-          try {
-            const directBenSnap = await getDoc(doc(db, 'beneficiaries', cleanNid));
-            if (directBenSnap.exists()) {
-              matchedBeneficiaryExists = true;
-              const benData = directBenSnap.data() as Partial<Beneficiary>;
-              if (benData.phone !== cleanPhone || benData.ownerUid !== firebaseUser.uid) {
-                try {
-                  await updateDoc(doc(db, 'beneficiaries', cleanNid), {
-                    ownerUid: firebaseUser.uid,
-                    phone: cleanPhone,
-                    updatedAt: serverTimestamp(),
-                  });
-                } catch {
-                  // Ignore if legacy rules restrict client update
-                }
-              }
+            if (!cleanNid || ![10, 13, 17].includes(cleanNid.length)) {
+              setAuthError('সঠিক ১০, ১৩ অথবা ১৭ সংখ্যার জাতীয় পরিচয়পত্র (NID) নম্বর দিন।');
+              await signOutUser();
+              setCitizenAccount(null);
+              setUser(null);
+              return;
             }
-          } catch {
-            // Permission denied when record is staff-registered with empty ownerUid/ownerEmail -> try atomic claim next
-          }
 
-          // 1b. If not read yet, try claiming an unclaimed Admin/Sub-Admin registered record using matching NID + Phone
-          if (!matchedBeneficiaryExists) {
-            try {
-              await updateDoc(doc(db, 'beneficiaries', cleanNid), {
-                ownerUid: firebaseUser.uid,
-                ownerEmail: email,
-                phone: cleanPhone,
-                updatedAt: serverTimestamp(),
-              });
-              matchedBeneficiaryExists = true;
-            } catch {
-              // Either NID does not exist in DB yet, or belongs to another citizen
+            if (rawPassword.length < 6) {
+              setAuthError('পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।');
+              await signOutUser();
+              setCitizenAccount(null);
+              setUser(null);
+              return;
             }
-          }
 
-          // 1c. Check any beneficiary already linked to this email or uid
-          if (!matchedBeneficiaryExists) {
-            try {
-              const benByEmail = await getDocs(
-                query(collection(db, 'beneficiaries'), where('ownerEmail', '==', email), limit(1))
+            // Hash password strictly on the server (scrypt); never store plain-text password
+            const hashRes = await hashPasswordOnServer(rawPassword);
+            if (!hashRes.ok || !hashRes.passwordHash) {
+              setAuthError(
+                'পাসওয়ার্ড নিরাপদভাবে সংরক্ষণ করা যায়নি। অনুগ্রহ করে ইন্টারনেট সংযোগ যাচাই করে পুনরায় Sign Up করুন।'
               );
-              if (!benByEmail.empty) {
+              await signOutUser();
+              setCitizenAccount(null);
+              setUser(null);
+              return;
+            }
+
+            // 1. Check if this citizen already exists in /beneficiaries (including Admin/Sub-Admin registered records)
+            let matchedBeneficiaryExists = false;
+
+            // 1a. Try direct lookup by NID (succeeds if already linked to this email or uid)
+            try {
+              const directBenSnap = await getDoc(doc(db, 'beneficiaries', cleanNid));
+              if (directBenSnap.exists()) {
                 matchedBeneficiaryExists = true;
-                const d = benByEmail.docs[0];
-                const benData = d.data() as Partial<Beneficiary>;
-                if (benData.phone !== cleanPhone || benData.ownerUid !== firebaseUser.uid) {
+                const benData = directBenSnap.data() as Partial<Beneficiary>;
+                if (benData.ownerUid !== firebaseUser.uid) {
                   try {
-                    await updateDoc(d.ref, {
+                    await updateDoc(doc(db, 'beneficiaries', cleanNid), {
                       ownerUid: firebaseUser.uid,
-                      phone: cleanPhone,
                       updatedAt: serverTimestamp(),
                     });
                   } catch {
@@ -541,48 +665,99 @@ export default function App() {
                 }
               }
             } catch {
-              // ignore query errors
+              // Permission denied when record is staff-registered with empty ownerUid/ownerEmail -> try atomic claim next
             }
-          }
 
-          if (!matchedBeneficiaryExists) {
-            try {
-              const benByUid = await getDocs(
-                query(collection(db, 'beneficiaries'), where('ownerUid', '==', firebaseUser.uid), limit(1))
-              );
-              if (!benByUid.empty) {
+            // 1b. Try claiming an unclaimed Admin/Sub-Admin registered record using matching NID + Phone
+            if (!matchedBeneficiaryExists) {
+              try {
+                await updateDoc(doc(db, 'beneficiaries', cleanNid), {
+                  ownerUid: firebaseUser.uid,
+                  ownerEmail: email,
+                  phone: cleanPhone,
+                  updatedAt: serverTimestamp(),
+                });
                 matchedBeneficiaryExists = true;
-                const d = benByUid.docs[0];
-                const benData = d.data() as Partial<Beneficiary>;
-                if (benData.phone !== cleanPhone) {
-                  try {
-                    await updateDoc(d.ref, {
-                      phone: cleanPhone,
-                      updatedAt: serverTimestamp(),
-                    });
-                  } catch {
-                    // non-fatal
+              } catch {
+                // Either NID does not exist in DB yet, or belongs to another citizen
+              }
+            }
+
+            // 1c. Check any beneficiary already linked to this email or uid
+            if (!matchedBeneficiaryExists) {
+              try {
+                const benByEmail = await getDocs(
+                  query(collection(db, 'beneficiaries'), where('ownerEmail', '==', email), limit(1))
+                );
+                if (!benByEmail.empty) {
+                  matchedBeneficiaryExists = true;
+                  const d = benByEmail.docs[0];
+                  const benData = d.data() as Partial<Beneficiary>;
+                  if (benData.ownerUid !== firebaseUser.uid) {
+                    try {
+                      await updateDoc(d.ref, {
+                        ownerUid: firebaseUser.uid,
+                        updatedAt: serverTimestamp(),
+                      });
+                    } catch {
+                      // non-fatal
+                    }
                   }
                 }
+              } catch {
+                // ignore query errors
               }
-            } catch {
-              // ignore query errors
             }
-          }
 
-          // 2. Store / update phone number & NID credentials in /citizenAccounts/{email}
-          const hashRes = await hashPasswordOnServer(cleanPhone);
-          const accountRecord: CitizenAccount = {
-            id: email,
-            ownerUid: firebaseUser.uid,
-            ownerEmail: email,
-            nidName: cleanName,
-            nidNumber: cleanNid,
-            phone: cleanPhone,
-            passwordHash: hashRes.ok && hashRes.passwordHash ? hashRes.passwordHash : '',
-          };
+            if (!matchedBeneficiaryExists) {
+              try {
+                const benByUid = await getDocs(
+                  query(collection(db, 'beneficiaries'), where('ownerUid', '==', firebaseUser.uid), limit(1))
+                );
+                if (!benByUid.empty) {
+                  matchedBeneficiaryExists = true;
+                }
+              } catch {
+                // ignore query errors
+              }
+            }
 
-          if (accountRecord.passwordHash) {
+            // 1d. Auto-submit Pending Registration Request with the 6-field Sign Up data when no record exists yet
+            if (!matchedBeneficiaryExists && cleanFather && cleanMother) {
+              try {
+                await setDoc(doc(db, 'beneficiaries', cleanNid), {
+                  cardNumber: generateCardNumber(cleanNid),
+                  qrToken: generateQrToken(),
+                  name: cleanName,
+                  fatherName: cleanFather,
+                  motherName: cleanMother,
+                  nidNumber: cleanNid,
+                  phone: cleanPhone,
+                  phoneVerified: false,
+                  ownerUid: firebaseUser.uid,
+                  ownerEmail: email,
+                  status: 'pending',
+                  registeredBy: 'citizen',
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+                matchedBeneficiaryExists = true;
+              } catch {
+                // Non-fatal if NID already belongs to another account; citizen will be guided on profile tab
+              }
+            }
+
+            // 2. Store credentials with salted server-side password hash in /citizenAccounts/{email}
+            const accountRecord: CitizenAccount = {
+              id: email,
+              ownerUid: firebaseUser.uid,
+              ownerEmail: email,
+              nidName: cleanName,
+              nidNumber: cleanNid,
+              phone: cleanPhone,
+              passwordHash: hashRes.passwordHash,
+            };
+
             try {
               const existingAccSnap = await getDoc(doc(db, 'citizenAccounts', email));
               if (existingAccSnap.exists()) {
@@ -609,14 +784,168 @@ export default function App() {
               console.warn('Firestore citizenAccounts save fallback:', saveErr);
             }
             writeLocalCitizenAccount(email, accountRecord);
+
+            setAuthError(null);
+            setRole('citizen');
+            setSubAdminProfile(null);
+            setCitizenAccount(accountRecord);
+            setCitizenTab(matchedBeneficiaryExists ? 'home' : 'profile');
+            setUser(firebaseUser);
+            return;
+          }
+
+          // Strict 3-field Citizen Login (NID Card Name + Registered Phone Number + Password)
+          let existingAcc: CitizenAccount | null = null;
+          let accPermissionDenied = false;
+          try {
+            const accSnap = await getDoc(doc(db, 'citizenAccounts', email));
+            if (accSnap.exists()) {
+              existingAcc = {
+                id: accSnap.id,
+                ...(accSnap.data() as Omit<CitizenAccount, 'id'>),
+              };
+            }
+          } catch {
+            accPermissionDenied = true;
+          }
+          if (!existingAcc && accPermissionDenied) {
+            existingAcc = readLocalCitizenAccount(email);
+          }
+
+          let linkedBeneficiary: Beneficiary | null = null;
+          try {
+            const benByEmail = await getDocs(
+              query(collection(db, 'beneficiaries'), where('ownerEmail', '==', email), limit(1))
+            );
+            if (!benByEmail.empty) {
+              const d = benByEmail.docs[0];
+              linkedBeneficiary = { id: d.id, ...(d.data() as Omit<Beneficiary, 'id'>) };
+            } else {
+              const benByUid = await getDocs(
+                query(collection(db, 'beneficiaries'), where('ownerUid', '==', firebaseUser.uid), limit(1))
+              );
+              if (!benByUid.empty) {
+                const d = benByUid.docs[0];
+                linkedBeneficiary = { id: d.id, ...(d.data() as Omit<Beneficiary, 'id'>) };
+              }
+            }
+          } catch {
+            // ignore query error
+          }
+
+          if (!existingAcc && !linkedBeneficiary) {
+            setAuthCardMode('signup');
+            setAuthError(
+              'এই Google অ্যাকাউন্টটি এখনো নিবন্ধিত নয়। অনুগ্রহ করে আগে Sign Up with Google সম্পন্ন করুন।'
+            );
+            await signOutUser();
+            setCitizenAccount(null);
+            setUser(null);
+            return;
+          }
+
+          const expectedName = linkedBeneficiary?.name || existingAcc?.nidName || '';
+          const expectedPhone = linkedBeneficiary?.phone || existingAcc?.phone || '';
+          const mismatched: string[] = [];
+
+          if (expectedName && normalizeAdminName(cleanName) !== normalizeAdminName(expectedName)) {
+            mismatched.push('NID অনুযায়ী নাম');
+          }
+          if (expectedPhone && cleanPhone !== normalizePhoneInput(expectedPhone)) {
+            mismatched.push('নিবন্ধিত মোবাইল নম্বর');
+          }
+
+          let passwordValid = false;
+          let serverVerifyFailed = false;
+
+          if (existingAcc?.passwordHash) {
+            const res = await verifyPasswordOnServer(rawPassword, existingAcc.passwordHash);
+            if (!res.ok) {
+              serverVerifyFailed = true;
+            } else if (res.valid) {
+              passwordValid = true;
+            } else if (normalizedPwd !== rawPassword) {
+              const resNorm = await verifyPasswordOnServer(
+                normalizedPwd,
+                existingAcc.passwordHash
+              );
+              if (resNorm.ok && resNorm.valid) {
+                passwordValid = true;
+              }
+            }
+          } else if (expectedPhone) {
+            // Legacy staff pre-registered beneficiary without citizenAccounts password hash yet
+            const normExpected = normalizePhoneInput(expectedPhone);
+            if (
+              rawPassword === normExpected ||
+              normalizedPwd === normExpected ||
+              normalizePhoneInput(rawPassword) === normExpected
+            ) {
+              passwordValid = true;
+              const hashRes = await hashPasswordOnServer(normExpected);
+              if (hashRes.ok && hashRes.passwordHash && linkedBeneficiary) {
+                const seededAcc: CitizenAccount = {
+                  id: email,
+                  ownerUid: firebaseUser.uid,
+                  ownerEmail: email,
+                  nidName: linkedBeneficiary.name,
+                  nidNumber: linkedBeneficiary.nidNumber,
+                  phone: normExpected,
+                  passwordHash: hashRes.passwordHash,
+                };
+                existingAcc = seededAcc;
+                try {
+                  await setDoc(doc(db, 'citizenAccounts', email), {
+                    ownerUid: seededAcc.ownerUid,
+                    ownerEmail: seededAcc.ownerEmail,
+                    nidName: seededAcc.nidName,
+                    nidNumber: seededAcc.nidNumber,
+                    phone: seededAcc.phone,
+                    passwordHash: seededAcc.passwordHash,
+                    createdAt: serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  });
+                } catch {
+                  // non-fatal
+                }
+                writeLocalCitizenAccount(email, seededAcc);
+              }
+            }
+          }
+
+          if (serverVerifyFailed) {
+            setAuthError(
+              'পাসওয়ার্ড যাচাইকরণ সার্ভারে সাময়িক সমস্যা হয়েছে। অনুগ্রহ করে পুনরায় চেষ্টা করুন।'
+            );
+            await signOutUser();
+            setCitizenAccount(null);
+            setUser(null);
+            return;
+          }
+
+          if (!passwordValid) {
+            mismatched.push('পাসওয়ার্ড');
+          }
+
+          if (mismatched.length > 0) {
+            setAuthError(
+              `লগইন ব্যর্থ! আপনার ${mismatched.join(', ')} মেলেনি। অনুগ্রহ করে সঠিক তথ্য দিয়ে পুনরায় চেষ্টা করুন।`
+            );
+            await signOutUser();
+            setCitizenAccount(null);
+            setUser(null);
+            return;
+          }
+
+          if (existingAcc) {
+            writeLocalCitizenAccount(email, existingAcc);
           }
 
           setAuthError(null);
           setRole('citizen');
           setSubAdminProfile(null);
-          setCitizenAccount(accountRecord);
-          // Existing DB citizen goes straight to portal home; new NID goes straight to Request Point ('profile')
-          setCitizenTab(matchedBeneficiaryExists ? 'home' : 'profile');
+          setCitizenAccount(existingAcc);
+          setCitizenTab(linkedBeneficiary ? 'home' : 'profile');
           setUser(firebaseUser);
           return;
         }
@@ -943,6 +1272,106 @@ export default function App() {
         );
       }
 
+      const unsubTickets = onSnapshot(
+        query(collection(db, 'supportTickets'), orderBy('createdAt', 'desc'), limit(150)),
+        (snap) => {
+          setFirestoreTickets(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<SupportTicket, 'id'>),
+            }))
+          );
+        },
+        () => {
+          // Non-fatal before updated firestore.rules are published on external project
+        }
+      );
+
+      let unsubProfileReqs = () => {};
+      if (role === 'admin') {
+        unsubProfileReqs = onSnapshot(
+          query(collection(db, 'profileChangeRequests'), orderBy('createdAt', 'desc'), limit(150)),
+          (snap) => {
+            setFirestoreProfileReqs(
+              snap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data() as Omit<ProfileChangeRequest, 'id'>),
+              }))
+            );
+          },
+          () => {
+            // Non-fatal before rules publish
+          }
+        );
+      } else {
+        setFirestoreProfileReqs([]);
+      }
+
+      const unsubLimits = onSnapshot(
+        query(collection(db, 'beneficiaryLimits'), limit(300)),
+        (snap) => {
+          setFirestoreBeneficiaryLimits(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<BeneficiaryLimitConfig, 'id'>),
+            }))
+          );
+        },
+        () => {
+          // Non-fatal before updated firestore.rules are published
+        }
+      );
+
+      const unsubUsage = onSnapshot(
+        query(collection(db, 'beneficiaryUsage'), limit(400)),
+        (snap) => {
+          setFirestoreBeneficiaryUsage(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<BeneficiaryMonthlyUsage, 'id'>),
+            }))
+          );
+        },
+        () => {
+          // Non-fatal before updated firestore.rules are published
+        }
+      );
+
+      const unsubFraudAlerts = onSnapshot(
+        query(collection(db, 'fraudAlerts'), orderBy('createdAt', 'desc'), limit(150)),
+        (snap) => {
+          setFirestoreFraudAlerts(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<FraudAlert, 'id'>),
+            }))
+          );
+        },
+        () => {
+          // Non-fatal before updated firestore.rules are published on external project
+        }
+      );
+
+      let unsubBackupHistory = () => {};
+      if (role === 'admin') {
+        unsubBackupHistory = onSnapshot(
+          query(collection(db, 'backupHistory'), orderBy('createdAt', 'desc'), limit(100)),
+          (snap) => {
+            setFirestoreBackupHistory(
+              snap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data() as Omit<BackupHistoryEntry, 'id'>),
+              }))
+            );
+          },
+          () => {
+            // Non-fatal before updated firestore.rules are published on external project
+          }
+        );
+      } else {
+        setFirestoreBackupHistory([]);
+      }
+
       return () => {
         unsubBeneficiaries();
         unsubDistributions();
@@ -952,6 +1381,12 @@ export default function App() {
         unsubExpenses();
         unsubSubAdmins();
         unsubAuditLogs();
+        unsubTickets();
+        unsubProfileReqs();
+        unsubLimits();
+        unsubUsage();
+        unsubFraudAlerts();
+        unsubBackupHistory();
       };
     }
 
@@ -1034,6 +1469,66 @@ export default function App() {
       (err) => handleFirestoreError(err, OperationType.LIST, 'notifications')
     );
 
+    const unsubMyTickets = onSnapshot(
+      query(collection(db, 'supportTickets'), where('ownerEmail', '==', email)),
+      (snap) => {
+        setFirestoreTickets(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<SupportTicket, 'id'>),
+          }))
+        );
+      },
+      () => {
+        // Non-fatal before updated firestore.rules are published
+      }
+    );
+
+    const unsubMyProfileReqs = onSnapshot(
+      query(collection(db, 'profileChangeRequests'), where('ownerEmail', '==', email)),
+      (snap) => {
+        setFirestoreProfileReqs(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<ProfileChangeRequest, 'id'>),
+          }))
+        );
+      },
+      () => {
+        // Non-fatal before updated firestore.rules are published
+      }
+    );
+
+    const unsubMyLimits = onSnapshot(
+      query(collection(db, 'beneficiaryLimits'), where('ownerEmail', '==', email)),
+      (snap) => {
+        setFirestoreBeneficiaryLimits(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<BeneficiaryLimitConfig, 'id'>),
+          }))
+        );
+      },
+      () => {
+        // Non-fatal before updated firestore.rules are published
+      }
+    );
+
+    const unsubMyUsage = onSnapshot(
+      query(collection(db, 'beneficiaryUsage'), where('ownerEmail', '==', email)),
+      (snap) => {
+        setFirestoreBeneficiaryUsage(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<BeneficiaryMonthlyUsage, 'id'>),
+          }))
+        );
+      },
+      () => {
+        // Non-fatal before updated firestore.rules are published
+      }
+    );
+
     return () => {
       unsubBenUid();
       unsubBenEmail();
@@ -1041,6 +1536,10 @@ export default function App() {
       unsubDistEmail();
       unsubBroadcast();
       unsubPersonal();
+      unsubMyTickets();
+      unsubMyProfileReqs();
+      unsubMyLimits();
+      unsubMyUsage();
     };
   }, [authReady, user, role, roleLoading]);
 
@@ -1050,6 +1549,8 @@ export default function App() {
       cacheOfflineVerificationData(allBeneficiaries, schedules);
     }
   }, [role, allBeneficiaries, schedules]);
+
+  const citizenEmailNormalized = user?.email ? normalizeEmail(user.email) : '';
 
   const citizenBeneficiary = useMemo(() => {
     const merged = [...myBeneficiariesByUid, ...myBeneficiariesByEmail];
@@ -1067,14 +1568,154 @@ export default function App() {
   }, [myDistByUid, myDistByEmail]);
 
   const citizenNotifications = useMemo(() => {
+    const citizenWard = (citizenBeneficiary?.ward || '').trim().toLowerCase();
     const map = new Map<string, AppNotification>();
-    [...personalNotifs, ...broadcastNotifs].forEach((n) => map.set(n.id, n));
+    [...personalNotifs, ...broadcastNotifs].forEach((n) => {
+      if (n.targetScope === 'all' && n.targetWard && n.targetWard.trim() && citizenWard) {
+        if (n.targetWard.trim().toLowerCase() !== citizenWard) {
+          return;
+        }
+      }
+      map.set(n.id, n);
+    });
     return Array.from(map.values()).sort((a, b) => {
       const ta = a.createdAt?.toMillis?.() || 0;
       const tb = b.createdAt?.toMillis?.() || 0;
       return tb - ta;
     });
-  }, [personalNotifs, broadcastNotifs]);
+  }, [personalNotifs, broadcastNotifs, citizenBeneficiary?.ward]);
+
+  // Persist non-secret citizen offline display snapshot for PWA offline support
+  useEffect(() => {
+    if (role !== 'citizen' || !citizenEmailNormalized || !isOnline) return;
+    if (
+      !citizenBeneficiary &&
+      products.length === 0 &&
+      schedules.length === 0 &&
+      citizenDistributions.length === 0 &&
+      citizenNotifications.length === 0
+    ) {
+      return;
+    }
+    saveCitizenOfflineSnapshot(citizenEmailNormalized, {
+      beneficiary: citizenBeneficiary,
+      products,
+      schedules,
+      distributions: citizenDistributions,
+      notifications: citizenNotifications,
+    });
+  }, [
+    role,
+    citizenEmailNormalized,
+    isOnline,
+    citizenBeneficiary,
+    products,
+    schedules,
+    citizenDistributions,
+    citizenNotifications,
+  ]);
+
+  const offlineCitizenSnapshot = useMemo(() => {
+    if (isOnline || role !== 'citizen' || !citizenEmailNormalized) return null;
+    return readCitizenOfflineSnapshot(citizenEmailNormalized);
+  }, [isOnline, role, citizenEmailNormalized]);
+
+  const mergedSupportTickets = useMemo(() => {
+    void workflowTick;
+    const local = readLocalSupportTickets();
+    const filteredLocal =
+      role === 'citizen' && citizenEmailNormalized
+        ? local.filter((t) => t.ownerEmail.toLowerCase() === citizenEmailNormalized)
+        : local;
+    return mergeSupportTickets(firestoreTickets, filteredLocal);
+  }, [firestoreTickets, workflowTick, role, citizenEmailNormalized]);
+
+  const mergedProfileChangeRequests = useMemo(() => {
+    void workflowTick;
+    const local = readLocalProfileChangeRequests();
+    const filteredLocal =
+      role === 'citizen' && citizenEmailNormalized
+        ? local.filter((r) => r.ownerEmail.toLowerCase() === citizenEmailNormalized)
+        : local;
+    return mergeProfileChangeRequests(firestoreProfileReqs, filteredLocal);
+  }, [firestoreProfileReqs, workflowTick, role, citizenEmailNormalized]);
+
+  const mergedProducts = useMemo(() => {
+    void inventoryTick;
+    return applyLocalProductMeta(products);
+  }, [products, inventoryTick]);
+
+  const mergedSchedules = useMemo(() => {
+    void inventoryTick;
+    return applyLocalScheduleMeta(schedules);
+  }, [schedules, inventoryTick]);
+
+  const mergedStockLogs = useMemo(() => {
+    void inventoryTick;
+    return mergeStockLogs(stockLogs, readLocalStockLogsExt());
+  }, [stockLogs, inventoryTick]);
+
+  const mergedFraudAlerts = useMemo(() => {
+    void securityTick;
+    if (role === 'citizen') return [];
+    return mergeFraudAlerts(firestoreFraudAlerts, readLocalFraudAlerts());
+  }, [firestoreFraudAlerts, securityTick, role]);
+
+  const mergedBackupHistory = useMemo(() => {
+    void securityTick;
+    if (role !== 'admin') return [];
+    return mergeBackupHistory(firestoreBackupHistory, readLocalBackupHistory());
+  }, [firestoreBackupHistory, securityTick, role]);
+
+  const triggerSecurityRefresh = () => {
+    setSecurityTick((t) => t + 1);
+    setLocalAuditTick((t) => t + 1);
+  };
+
+  const mergedBeneficiaryLimits = useMemo(() => {
+    void inventoryTick;
+    const local = readLocalBeneficiaryLimits();
+    const filteredLocal =
+      role === 'citizen' && citizenEmailNormalized
+        ? local.filter(
+            (c) =>
+              c.ownerEmail?.toLowerCase() === citizenEmailNormalized ||
+              (citizenBeneficiary?.nidNumber && c.nidNumber === citizenBeneficiary.nidNumber)
+          )
+        : local;
+    return mergeBeneficiaryLimits(firestoreBeneficiaryLimits, filteredLocal);
+  }, [
+    firestoreBeneficiaryLimits,
+    inventoryTick,
+    role,
+    citizenEmailNormalized,
+    citizenBeneficiary?.nidNumber,
+  ]);
+
+  const mergedBeneficiaryUsage = useMemo(() => {
+    void inventoryTick;
+    const local = readLocalBeneficiaryUsage();
+    const filteredLocal =
+      role === 'citizen' && citizenEmailNormalized
+        ? local.filter(
+            (u) =>
+              u.ownerEmail?.toLowerCase() === citizenEmailNormalized ||
+              (citizenBeneficiary?.nidNumber && u.nidNumber === citizenBeneficiary.nidNumber)
+          )
+        : local;
+    return mergeBeneficiaryUsage(firestoreBeneficiaryUsage, filteredLocal);
+  }, [
+    firestoreBeneficiaryUsage,
+    inventoryTick,
+    role,
+    citizenEmailNormalized,
+    citizenBeneficiary?.nidNumber,
+  ]);
+
+  const triggerInventoryRefresh = () => {
+    setInventoryTick((t) => t + 1);
+    setLocalAuditTick((t) => t + 1);
+  };
 
   const handleCitizenAuth = async (payload: CitizenAuthPayload) => {
     if (authLoading) return;
@@ -1142,10 +1783,26 @@ export default function App() {
 
   // Dedicated full-viewport General User (Citizen) Portal (and Admin preview mode)
   if (user && (role === 'citizen' || (role === 'admin' && previewCitizen))) {
+    const effectiveCitizenBeneficiary =
+      role === 'admin'
+        ? null
+        : citizenBeneficiary || offlineCitizenSnapshot?.beneficiary || null;
+    const effectiveCitizenProducts =
+      mergedProducts.length > 0 ? mergedProducts : offlineCitizenSnapshot?.products || [];
+    const effectiveCitizenSchedules =
+      mergedSchedules.length > 0 ? mergedSchedules : offlineCitizenSnapshot?.schedules || [];
+    const effectiveCitizenDistributions =
+      role === 'admin'
+        ? []
+        : citizenDistributions.length > 0
+          ? citizenDistributions
+          : offlineCitizenSnapshot?.distributions || [];
     const previewNotifs =
       role === 'admin'
         ? allNotifications.filter((n) => n.targetScope === 'all')
-        : citizenNotifications;
+        : citizenNotifications.length > 0
+          ? citizenNotifications
+          : offlineCitizenSnapshot?.notifications || [];
 
     return (
       <>
@@ -1157,13 +1814,24 @@ export default function App() {
               ? adminProfile?.name || user.displayName || ''
               : user.displayName || ''
           }
-          beneficiary={role === 'admin' ? null : citizenBeneficiary}
+          beneficiary={effectiveCitizenBeneficiary}
           citizenAccount={role === 'admin' ? null : citizenAccount}
           settings={settings}
-          products={products}
-          schedules={schedules}
+          products={effectiveCitizenProducts}
+          schedules={effectiveCitizenSchedules}
           notifications={previewNotifs}
-          distributions={role === 'admin' ? [] : citizenDistributions}
+          distributions={effectiveCitizenDistributions}
+          beneficiaryLimits={role === 'admin' ? [] : mergedBeneficiaryLimits}
+          beneficiaryUsage={role === 'admin' ? [] : mergedBeneficiaryUsage}
+          supportTickets={role === 'admin' ? [] : mergedSupportTickets}
+          profileChangeRequests={role === 'admin' ? [] : mergedProfileChangeRequests}
+          onRefreshWorkflow={() => setWorkflowTick((t) => t + 1)}
+          onAccountUpdated={(updatedAcc) => {
+            setCitizenAccount(updatedAcc);
+            if (updatedAcc.ownerEmail) {
+              writeLocalCitizenAccount(updatedAcc.ownerEmail, updatedAcc);
+            }
+          }}
           activeTab={citizenTab}
           onTabChange={setCitizenTab}
           onLogout={handleLogout}
@@ -1204,13 +1872,20 @@ export default function App() {
           isAdminPreview={role === 'admin'}
           onExitPreview={() => setPreviewSubAdmin(false)}
           settings={settings}
-          products={products}
-          schedules={schedules}
+          products={mergedProducts}
+          schedules={mergedSchedules}
           beneficiaries={allBeneficiaries}
           distributions={allDistributions}
+          beneficiaryLimits={mergedBeneficiaryLimits}
+          beneficiaryUsage={mergedBeneficiaryUsage}
           notifications={allNotifications}
-          stockLogs={stockLogs}
+          stockLogs={mergedStockLogs}
           smsLogs={smsLogs}
+          supportTickets={mergedSupportTickets}
+          fraudAlerts={mergedFraudAlerts}
+          onRefreshSecurityData={triggerSecurityRefresh}
+          onRefreshWorkflow={() => setWorkflowTick((t) => t + 1)}
+          onRefreshInventory={triggerInventoryRefresh}
           onLogout={handleLogout}
         />
         <OfflineIndicator />
@@ -1238,15 +1913,24 @@ export default function App() {
             }).then(() => setLocalAuditTick((t) => t + 1));
           }}
           settings={settings}
-          products={products}
-          schedules={schedules}
+          products={mergedProducts}
+          schedules={mergedSchedules}
           beneficiaries={allBeneficiaries}
           distributions={allDistributions}
+          beneficiaryLimits={mergedBeneficiaryLimits}
+          beneficiaryUsage={mergedBeneficiaryUsage}
           notifications={allNotifications}
           subAdmins={subAdmins}
           auditLogs={mergedAuditLogs}
           onRefreshAuditLogs={() => setLocalAuditTick((t) => t + 1)}
-          stockLogs={stockLogs}
+          supportTickets={mergedSupportTickets}
+          profileChangeRequests={mergedProfileChangeRequests}
+          fraudAlerts={mergedFraudAlerts}
+          backupHistory={mergedBackupHistory}
+          onRefreshSecurityData={triggerSecurityRefresh}
+          onRefreshWorkflow={() => setWorkflowTick((t) => t + 1)}
+          onRefreshInventory={triggerInventoryRefresh}
+          stockLogs={mergedStockLogs}
           smsLogs={smsLogs}
           expenses={expenses}
           activeTab={staffTab}

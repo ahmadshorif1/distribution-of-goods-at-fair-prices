@@ -175,6 +175,17 @@
           "type": "string",
           "maxLength": 80
         },
+        "adminOnlyFinalApproval": {
+          "type": "boolean"
+        },
+        "backupSchedule": {
+          "type": "object",
+          "description": "Scheduled database backup policy (daily/weekly/monthly, retention, failure alert)."
+        },
+        "fraudThresholds": {
+          "type": "object",
+          "description": "Admin-configurable anomaly detection thresholds for human-reviewed alerts."
+        },
         "updatedBy": {
           "type": "string",
           "maxLength": 160
@@ -216,8 +227,27 @@
         "distributedQuantity": {
           "type": "number"
         },
+        "adjustmentQuantity": {
+          "type": "number"
+        },
+        "reservedQuantity": {
+          "type": "number"
+        },
+        "minStockAlert": {
+          "type": "number"
+        },
         "unitPerBeneficiary": {
           "type": "number"
+        },
+        "monthlyLimit": {
+          "type": "number"
+        },
+        "wardStock": {
+          "type": "object"
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 100000
         },
         "isActive": {
           "type": "boolean"
@@ -272,6 +302,62 @@
         },
         "totalPrice": {
           "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["scheduled", "completed", "cancelled"],
+          "maxLength": 20
+        },
+        "cancellationCategory": {
+          "type": "string",
+          "enum": ["weather", "supply_delay", "administrative", "venue_issue", "public_holiday", "security", "other"],
+          "maxLength": 30
+        },
+        "cancellationReason": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "cancellationDetails": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "cancelledBy": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "cancelledAtIso": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "rescheduledDate": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "maxLength": 10
+        },
+        "rescheduledTimeRange": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "rescheduledLocation": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "rescheduledScheduleId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "rescheduledFromId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "expectedBeneficiaries": {
+          "type": "integer"
+        },
+        "reservedStock": {
+          "type": "array"
+        },
+        "reservationReleased": {
+          "type": "boolean"
         },
         "isLocked": {
           "type": "boolean"
@@ -467,6 +553,17 @@
         "totalPrice": {
           "type": "number"
         },
+        "ward": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "deliveredItems": {
+          "type": "array"
+        },
+        "stockDeductedRef": {
+          "type": "string",
+          "maxLength": 64
+        },
         "collectedBy": {
           "type": "string",
           "enum": ["beneficiary", "nominee"],
@@ -523,7 +620,26 @@
       "properties": {
         "type": {
           "type": "string",
-          "enum": ["distribution_announcement", "delivery_confirmed", "account_approved", "account_rejected"],
+          "enum": [
+            "distribution_announcement",
+            "delivery_confirmed",
+            "account_approved",
+            "account_rejected",
+            "price_update",
+            "schedule_change",
+            "schedule_time_update",
+            "schedule_location_update",
+            "distribution_cancelled",
+            "distribution_rescheduled",
+            "correction_requested",
+            "account_status",
+            "support_reply",
+            "complaint_assigned",
+            "low_stock_alert",
+            "security_alert",
+            "backup_alert",
+            "profile_change_status"
+          ],
           "maxLength": 40
         },
         "title": {
@@ -566,12 +682,16 @@
     },
     "StockLog": {
       "title": "StockLog",
-      "description": "Warehouse inventory intake and automatic distribution deduction log.",
+      "description": "Warehouse inventory intake, purchase, adjustment, reservation/release, and atomic distribution deduction ledger with unique Reference ID.",
       "type": "object",
       "properties": {
+        "referenceId": {
+          "type": "string",
+          "maxLength": 64
+        },
         "type": {
           "type": "string",
-          "enum": ["stock_in", "distribution_deduct", "adjustment"],
+          "enum": ["stock_in", "purchase", "distribution_deduct", "adjustment", "reservation", "reservation_release"],
           "maxLength": 30
         },
         "productId": {
@@ -585,17 +705,40 @@
         "quantity": {
           "type": "number"
         },
+        "balanceAfter": {
+          "type": "number"
+        },
+        "scheduleId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "scheduleTitle": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "distributionRecordId": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "supplierOrSource": {
+          "type": "string",
+          "maxLength": 120
+        },
         "ward": {
           "type": "string",
           "maxLength": 80
         },
         "note": {
           "type": "string",
-          "maxLength": 200
+          "maxLength": 250
         },
         "createdBy": {
           "type": "string",
           "maxLength": 160
+        },
+        "createdAtIso": {
+          "type": "string",
+          "maxLength": 40
         },
         "createdAt": {
           "type": "string",
@@ -746,9 +889,13 @@
       "description": "Immutable login history and administrative/sub-admin activity audit record.",
       "type": "object",
       "properties": {
+        "logCode": {
+          "type": "string",
+          "maxLength": 40
+        },
         "category": {
           "type": "string",
-          "enum": ["login", "logout", "user_management", "sub_admin", "product", "schedule", "distribution", "notification", "settings", "backup", "profile"]
+          "enum": ["login", "logout", "user_management", "sub_admin", "product", "stock", "limit", "complaint", "schedule", "distribution", "notification", "settings", "backup", "fraud", "offline_sync", "report", "profile"]
         },
         "action": {
           "type": "string",
@@ -758,6 +905,10 @@
         "details": {
           "type": "string",
           "maxLength": 400
+        },
+        "actorUid": {
+          "type": "string",
+          "maxLength": 128
         },
         "actorEmail": {
           "type": "string",
@@ -771,6 +922,26 @@
           "type": "string",
           "maxLength": 160
         },
+        "previousValue": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "newValue": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "area": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "result": {
+          "type": "string",
+          "enum": ["success", "failure", "blocked"]
+        },
+        "requestId": {
+          "type": "string",
+          "maxLength": 80
+        },
         "createdAtIso": {
           "type": "string",
           "maxLength": 40
@@ -781,6 +952,349 @@
         }
       },
       "required": ["category", "action", "details", "actorEmail", "actorRole", "createdAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Citizen complaint and support ticket with unique ticket code, 8 categories, 7 statuses, optional supporting image attachment, sub-admin assignment, resolution report, and timeline history.",
+      "type": "object",
+      "properties": {
+        "ticketCode": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "registration_problem",
+            "id_card_problem",
+            "product_distribution_problem",
+            "product_quantity_problem",
+            "product_quality_problem",
+            "staff_behaviour",
+            "payment_price_problem",
+            "other_issues",
+            "complaint",
+            "problem_report",
+            "id_card_help",
+            "registration_help",
+            "distribution_help"
+          ],
+          "maxLength": 40
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "description": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 1000
+        },
+        "contactPhone": {
+          "type": "string",
+          "maxLength": 11
+        },
+        "nidNumber": {
+          "type": "string",
+          "maxLength": 17
+        },
+        "cardNumber": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "citizenName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "ward": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "attachmentUrl": {
+          "type": "string",
+          "maxLength": 100000
+        },
+        "attachmentName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "submitted",
+            "under_review",
+            "assigned",
+            "in_progress",
+            "resolved",
+            "rejected",
+            "closed",
+            "open",
+            "in_review"
+          ],
+          "maxLength": 20
+        },
+        "assignedToEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "assignedToName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "staffReply": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "resolutionReport": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "handledBy": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "history": {
+          "type": "array"
+        },
+        "createdAtIso": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "updatedAtIso": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["category", "subject", "description", "citizenName", "ownerUid", "ownerEmail", "status", "createdAt", "updatedAt"]
+    },
+    "ProfileChangeRequest": {
+      "title": "ProfileChangeRequest",
+      "description": "Verified workflow request submitted by citizens to update sensitive profile fields upon Admin approval.",
+      "type": "object",
+      "properties": {
+        "nidNumber": {
+          "type": "string",
+          "pattern": "^[0-9]{10,17}$",
+          "maxLength": 17
+        },
+        "cardNumber": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "currentName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "requestedName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "requestedFatherName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "requestedMotherName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "requestedPhone": {
+          "type": "string",
+          "maxLength": 11
+        },
+        "phoneOtpVerified": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 400
+        },
+        "ward": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"],
+          "maxLength": 20
+        },
+        "reviewNote": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "reviewedBy": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAtIso": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "updatedAtIso": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["nidNumber", "cardNumber", "currentName", "reason", "ownerUid", "ownerEmail", "status", "createdAt", "updatedAt"]
+    },
+    "BeneficiaryLimitConfig": {
+      "title": "BeneficiaryLimitConfig",
+      "description": "Individual beneficiary product-wise monthly & per-distribution limits and special quota overrides keyed by NID.",
+      "type": "object",
+      "properties": {
+        "nidNumber": { "type": "string", "pattern": "^[0-9]{10,17}$", "maxLength": 17 },
+        "beneficiaryName": { "type": "string", "maxLength": 100 },
+        "cardNumber": { "type": "string", "maxLength": 32 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "ownerEmail": { "type": "string", "maxLength": 160 },
+        "ward": { "type": "string", "maxLength": 80 },
+        "monthKey": { "type": "string", "maxLength": 7 },
+        "hasSpecialQuota": { "type": "boolean" },
+        "specialQuotaReason": { "type": "string", "maxLength": 250 },
+        "productLimits": { "type": "object" },
+        "updatedBy": { "type": "string", "maxLength": 160 },
+        "updatedAtIso": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["nidNumber", "beneficiaryName", "productLimits", "updatedBy", "updatedAt"]
+    },
+    "BeneficiaryMonthlyUsage": {
+      "title": "BeneficiaryMonthlyUsage",
+      "description": "Per-beneficiary monthly received product quantity ledger keyed by nidNumber_YYYY-MM.",
+      "type": "object",
+      "properties": {
+        "nidNumber": { "type": "string", "pattern": "^[0-9]{10,17}$", "maxLength": 17 },
+        "monthKey": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}$", "maxLength": 7 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "ownerEmail": { "type": "string", "maxLength": 160 },
+        "receivedByProduct": { "type": "object" },
+        "updatedAtIso": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["nidNumber", "monthKey", "receivedByProduct", "updatedAt"]
+    },
+    "FraudAlert": {
+      "title": "FraudAlert",
+      "description": "Human-reviewed suspicious activity and anomaly alert (never auto-suspends accounts).",
+      "type": "object",
+      "properties": {
+        "alertCode": { "type": "string", "maxLength": 40 },
+        "type": {
+          "type": "string",
+          "enum": [
+            "duplicate_qr_scan", "repeated_distribution_attempt", "invalid_qr_code",
+            "suspended_user_access", "multiple_registration_attempts", "unusual_login_attempts",
+            "abnormal_distribution_frequency", "unauthorized_area_access", "suspicious_stock_adjustment",
+            "unusual_limit_change", "repeated_failed_verification", "shared_account_info"
+          ]
+        },
+        "severity": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+        "status": { "type": "string", "enum": ["open", "under_review", "escalated", "resolved", "false_positive"] },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "description": { "type": "string", "minLength": 2, "maxLength": 600 },
+        "maskedNid": { "type": "string", "maxLength": 32 },
+        "targetNid": { "type": "string", "maxLength": 17 },
+        "targetCardNumber": { "type": "string", "maxLength": 32 },
+        "targetName": { "type": "string", "maxLength": 100 },
+        "targetOwnerEmail": { "type": "string", "maxLength": 160 },
+        "scheduleId": { "type": "string", "maxLength": 128 },
+        "ward": { "type": "string", "maxLength": 80 },
+        "source": { "type": "string", "enum": ["auto_qr", "auto_scan", "sub_admin_report", "admin_manual"] },
+        "reportedByEmail": { "type": "string", "maxLength": 160 },
+        "reportedByRole": { "type": "string", "enum": ["admin", "sub_admin"] },
+        "reviewedByEmail": { "type": "string", "maxLength": 160 },
+        "customerNotified": { "type": "boolean" },
+        "accountSuspendedAction": { "type": "boolean" },
+        "notes": { "type": "array" },
+        "fingerprint": { "type": "string", "maxLength": 120 },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
+        "updatedAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["alertCode", "type", "severity", "status", "title", "description", "source", "reportedByEmail", "reportedByRole", "createdAt", "updatedAt"]
+    },
+    "BackupHistory": {
+      "title": "BackupHistory",
+      "description": "Immutable admin database backup, pre-restore snapshot, restore, and recovery-test audit record.",
+      "type": "object",
+      "properties": {
+        "backupCode": { "type": "string", "maxLength": 40 },
+        "kind": { "type": "string", "enum": ["manual", "scheduled_daily", "scheduled_weekly", "scheduled_monthly", "pre_restore_snapshot", "restore", "recovery_test"] },
+        "status": { "type": "string", "enum": ["success", "failed", "verified"] },
+        "counts": { "type": "object" },
+        "sizeBytes": { "type": "number" },
+        "checksumSha256": { "type": "string", "maxLength": 64 },
+        "storagePolicyNote": { "type": "string", "maxLength": 240 },
+        "errorMessage": { "type": "string", "maxLength": 300 },
+        "restoredCount": { "type": "number" },
+        "skippedCount": { "type": "number" },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["backupCode", "kind", "status", "counts", "actorEmail", "createdAt"]
+    },
+    "OfflineSyncRecord": {
+      "title": "OfflineSyncRecord",
+      "description": "Immutable synchronization history record for offline-queued QR verification actions with unique idempotency keys.",
+      "type": "object",
+      "properties": {
+        "idempotencyKey": { "type": "string", "maxLength": 80 },
+        "recordId": { "type": "string", "maxLength": 160 },
+        "scheduleId": { "type": "string", "maxLength": 128 },
+        "scheduleTitle": { "type": "string", "maxLength": 120 },
+        "distributionDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "maxLength": 10 },
+        "maskedNid": { "type": "string", "maxLength": 32 },
+        "cardNumber": { "type": "string", "maxLength": 32 },
+        "beneficiaryName": { "type": "string", "maxLength": 100 },
+        "ward": { "type": "string", "maxLength": 80 },
+        "outcome": { "type": "string", "enum": ["synced", "duplicate_blocked", "cancelled_blocked", "locked_blocked", "limit_blocked", "out_of_stock", "failed"] },
+        "reason": { "type": "string", "maxLength": 300 },
+        "serverVerified": { "type": "boolean" },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "queuedAtIso": { "type": "string", "maxLength": 40 },
+        "syncedAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["idempotencyKey", "recordId", "scheduleId", "scheduleTitle", "distributionDate", "maskedNid", "cardNumber", "beneficiaryName", "outcome", "serverVerified", "actorEmail", "queuedAtIso", "syncedAtIso", "createdAt"]
     }
   },
   "firestore": {
@@ -798,11 +1312,11 @@
     },
     "/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },
-      "description": "Fair-price commodities, pricing catalog, optional images, and warehouse stock quantities."
+      "description": "Fair-price commodities, pricing catalog, optional images, monthly limits, and warehouse stock quantities."
     },
     "/schedules/{scheduleId}": {
       "schema": { "$ref": "#/entities/DistributionSchedule" },
-      "description": "Distribution schedule days with lock/unlock state, status/cancellation, and product totals."
+      "description": "Distribution schedule days with lock/unlock state, reservation tracking, status/cancellation, reschedule link, and product totals."
     },
     "/beneficiaries/{nidNumber}": {
       "schema": { "$ref": "#/entities/Beneficiary" },
@@ -818,7 +1332,7 @@
     },
     "/stockLogs/{logId}": {
       "schema": { "$ref": "#/entities/StockLog" },
-      "description": "Warehouse inventory intake and QR deduction ledger."
+      "description": "Warehouse inventory intake, purchase, adjustment, reservation/release, and atomic QR deduction ledger."
     },
     "/smsLogs/{logId}": {
       "schema": { "$ref": "#/entities/SmsLog" },
@@ -835,6 +1349,34 @@
     "/auditLogs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
       "description": "Immutable login and staff activity audit logs."
+    },
+    "/supportTickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "Citizen complaint & support tickets with ticket codes, 8 categories, 7 statuses, attachments, assignment, and timeline history."
+    },
+    "/profileChangeRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/ProfileChangeRequest" },
+      "description": "Citizen requests to change sensitive profile fields requiring Admin verification and approval."
+    },
+    "/beneficiaryLimits/{nidNumber}": {
+      "schema": { "$ref": "#/entities/BeneficiaryLimitConfig" },
+      "description": "Individual beneficiary monthly/per-distribution product limits and special quota overrides keyed by NID."
+    },
+    "/beneficiaryUsage/{usageId}": {
+      "schema": { "$ref": "#/entities/BeneficiaryMonthlyUsage" },
+      "description": "Per-beneficiary monthly received product quantity ledger keyed by nidNumber_YYYY-MM."
+    },
+    "/fraudAlerts/{alertId}": {
+      "schema": { "$ref": "#/entities/FraudAlert" },
+      "description": "Human-reviewed suspicious activity and fraud anomaly alerts with investigation notes."
+    },
+    "/backupHistory/{backupId}": {
+      "schema": { "$ref": "#/entities/BackupHistory" },
+      "description": "Immutable admin database backup, restore, pre-restore snapshot, and recovery test history."
+    },
+    "/offlineSyncRecords/{syncId}": {
+      "schema": { "$ref": "#/entities/OfflineSyncRecord" },
+      "description": "Immutable offline QR queue synchronization history keyed by unique idempotency key."
     }
   }
 }

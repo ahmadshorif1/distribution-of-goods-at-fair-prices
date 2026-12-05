@@ -21,7 +21,7 @@ export default defineConfig(() => {
           short_name: 'জনসেবা',
           description: 'এনআইডি ভিত্তিক স্মার্ট কার্ড ও ন্যায্য মূল্যে পণ্য বিতরণ ব্যবস্থাপনা অ্যাপ।',
           theme_color: '#047857',
-          background_color: '#f8fafc',
+          background_color: '#050B1C',
           display: 'standalone',
           orientation: 'any',
           lang: 'bn',
@@ -50,11 +50,11 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
           cleanupOutdatedCaches: true,
           skipWaiting: true,
           clientsClaim: true,
-          globPatterns: ['pwa-*.png', 'apple-touch-icon.png', 'favicon.png', 'manifest.webmanifest'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           navigateFallback: null,
           runtimeCaching: [
             {
@@ -125,7 +125,8 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: false,
+          enabled: true,
+          type: 'module',
         },
       }),
     ],

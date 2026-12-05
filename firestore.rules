@@ -124,7 +124,8 @@ service cloud.firestore {
           data.permissions is map
           && data.permissions.keys().hasOnly([
             'canApproveUsers', 'canRejectUsers', 'canRequestCorrection',
-            'canEditBeneficiary', 'canScanQr', 'canSendNotifications', 'canManageScheduleLock'
+            'canEditBeneficiary', 'canScanQr', 'canSendNotifications', 'canManageScheduleLock',
+            'canManageComplaints', 'canExportReports', 'canViewSecurityAlerts'
           ])
         ))
         && data.addedBy is string && data.addedBy.size() >= 3 && data.addedBy.size() <= 160
@@ -135,7 +136,7 @@ service cloud.firestore {
       return data.keys().hasAll(['brandName', 'brandSubtitle', 'monthlyFrequency', 'updatedBy', 'updatedAt'])
         && data.keys().hasOnly([
           'brandName', 'brandSubtitle', 'monthlyFrequency', 'smsGatewayEnabled', 'smsProviderName',
-          'adminOnlyFinalApproval', 'updatedBy', 'updatedAt'
+          'adminOnlyFinalApproval', 'backupSchedule', 'fraudThresholds', 'updatedBy', 'updatedAt'
         ])
         && data.brandName is string && data.brandName.size() >= 2 && data.brandName.size() <= 80
         && data.brandSubtitle is string && data.brandSubtitle.size() <= 140
@@ -143,6 +144,22 @@ service cloud.firestore {
         && (!data.keys().hasAny(['smsGatewayEnabled']) || data.smsGatewayEnabled is bool)
         && (!data.keys().hasAny(['smsProviderName']) || (data.smsProviderName is string && data.smsProviderName.size() <= 80))
         && (!data.keys().hasAny(['adminOnlyFinalApproval']) || data.adminOnlyFinalApproval is bool)
+        && (!data.keys().hasAny(['backupSchedule']) || (
+          data.backupSchedule is map
+          && data.backupSchedule.size() <= 8
+          && data.backupSchedule.keys().hasOnly([
+            'frequency', 'retentionDays', 'includeStoragePolicy', 'notifyOnFailure',
+            'lastScheduledBackupIso', 'nextScheduledBackupIso'
+          ])
+        ))
+        && (!data.keys().hasAny(['fraudThresholds']) || (
+          data.fraudThresholds is map
+          && data.fraudThresholds.size() <= 8
+          && data.fraudThresholds.keys().hasOnly([
+            'maxDistributionsPerMonth', 'suspiciousStockAdjustmentQty', 'sharedPhoneThreshold',
+            'sharedNomineeNidThreshold', 'failedVerificationBurstCount', 'largeLimitOverrideMultiplier'
+          ])
+        ))
         && data.updatedBy is string && data.updatedBy.size() >= 3 && data.updatedBy.size() <= 160
         && data.updatedAt is timestamp;
     }
@@ -151,7 +168,8 @@ service cloud.firestore {
       return data.keys().hasAll(['name', 'unit', 'fairPrice', 'isActive', 'updatedAt'])
         && data.keys().hasOnly([
           'name', 'unit', 'fairPrice', 'marketPrice', 'stockQuantity', 'allocatedQuantity',
-          'distributedQuantity', 'unitPerBeneficiary', 'imageUrl', 'isActive', 'updatedAt'
+          'distributedQuantity', 'adjustmentQuantity', 'reservedQuantity', 'minStockAlert',
+          'unitPerBeneficiary', 'monthlyLimit', 'wardStock', 'imageUrl', 'isActive', 'updatedAt'
         ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 40
@@ -160,7 +178,12 @@ service cloud.firestore {
         && (!data.keys().hasAny(['stockQuantity']) || ((data.stockQuantity is int || data.stockQuantity is float) && data.stockQuantity >= 0 && data.stockQuantity <= 10000000))
         && (!data.keys().hasAny(['allocatedQuantity']) || ((data.allocatedQuantity is int || data.allocatedQuantity is float) && data.allocatedQuantity >= 0 && data.allocatedQuantity <= 10000000))
         && (!data.keys().hasAny(['distributedQuantity']) || ((data.distributedQuantity is int || data.distributedQuantity is float) && data.distributedQuantity >= 0 && data.distributedQuantity <= 10000000))
+        && (!data.keys().hasAny(['adjustmentQuantity']) || ((data.adjustmentQuantity is int || data.adjustmentQuantity is float) && data.adjustmentQuantity >= -10000000 && data.adjustmentQuantity <= 10000000))
+        && (!data.keys().hasAny(['reservedQuantity']) || ((data.reservedQuantity is int || data.reservedQuantity is float) && data.reservedQuantity >= 0 && data.reservedQuantity <= 10000000))
+        && (!data.keys().hasAny(['minStockAlert']) || ((data.minStockAlert is int || data.minStockAlert is float) && data.minStockAlert >= 0 && data.minStockAlert <= 1000000))
         && (!data.keys().hasAny(['unitPerBeneficiary']) || ((data.unitPerBeneficiary is int || data.unitPerBeneficiary is float) && data.unitPerBeneficiary > 0 && data.unitPerBeneficiary <= 1000))
+        && (!data.keys().hasAny(['monthlyLimit']) || ((data.monthlyLimit is int || data.monthlyLimit is float) && data.monthlyLimit >= 0 && data.monthlyLimit <= 10000))
+        && (!data.keys().hasAny(['wardStock']) || (data.wardStock is map && data.wardStock.size() <= 100))
         && (!data.keys().hasAny(['imageUrl']) || (
           data.imageUrl is string
           && data.imageUrl.size() <= 100000
@@ -177,7 +200,11 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'title', 'distributionDate', 'dayName', 'timeRange', 'location', 'ward', 'center',
-          'items', 'totalPrice', 'status', 'cancellationReason',
+          'items', 'totalPrice', 'status', 'cancellationCategory', 'cancellationReason',
+          'cancellationDetails', 'cancelledBy', 'cancelledAtIso',
+          'rescheduledDate', 'rescheduledTimeRange', 'rescheduledLocation',
+          'rescheduledScheduleId', 'rescheduledFromId',
+          'expectedBeneficiaries', 'reservedStock', 'reservationReleased',
           'isLocked', 'notificationSent', 'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
@@ -191,7 +218,19 @@ service cloud.firestore {
         && (data.items.size() == 0 || data.items[0] is map)
         && (data.totalPrice is int || data.totalPrice is float) && data.totalPrice >= 0 && data.totalPrice <= 10000000
         && (!data.keys().hasAny(['status']) || data.status in ['scheduled', 'completed', 'cancelled'])
-        && (!data.keys().hasAny(['cancellationReason']) || (data.cancellationReason is string && data.cancellationReason.size() <= 250))
+        && (!data.keys().hasAny(['cancellationCategory']) || data.cancellationCategory in ['weather', 'supply_delay', 'administrative', 'venue_issue', 'public_holiday', 'security', 'other'])
+        && (!data.keys().hasAny(['cancellationReason']) || (data.cancellationReason is string && data.cancellationReason.size() <= 300))
+        && (!data.keys().hasAny(['cancellationDetails']) || (data.cancellationDetails is string && data.cancellationDetails.size() <= 600))
+        && (!data.keys().hasAny(['cancelledBy']) || (data.cancelledBy is string && data.cancelledBy.size() <= 160))
+        && (!data.keys().hasAny(['cancelledAtIso']) || (data.cancelledAtIso is string && data.cancelledAtIso.size() <= 40))
+        && (!data.keys().hasAny(['rescheduledDate']) || (data.rescheduledDate is string && (data.rescheduledDate == '' || data.rescheduledDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))))
+        && (!data.keys().hasAny(['rescheduledTimeRange']) || (data.rescheduledTimeRange is string && data.rescheduledTimeRange.size() <= 60))
+        && (!data.keys().hasAny(['rescheduledLocation']) || (data.rescheduledLocation is string && data.rescheduledLocation.size() <= 180))
+        && (!data.keys().hasAny(['rescheduledScheduleId']) || (data.rescheduledScheduleId is string && data.rescheduledScheduleId.size() <= 128))
+        && (!data.keys().hasAny(['rescheduledFromId']) || (data.rescheduledFromId is string && data.rescheduledFromId.size() <= 128))
+        && (!data.keys().hasAny(['expectedBeneficiaries']) || (data.expectedBeneficiaries is int && data.expectedBeneficiaries >= 0 && data.expectedBeneficiaries <= 100000))
+        && (!data.keys().hasAny(['reservedStock']) || (data.reservedStock is list && data.reservedStock.size() <= 30 && (data.reservedStock.size() == 0 || data.reservedStock[0] is map)))
+        && (!data.keys().hasAny(['reservationReleased']) || data.reservationReleased is bool)
         && data.isLocked is bool
         && data.notificationSent is bool
         && data.createdBy is string && data.createdBy.size() >= 3 && data.createdBy.size() <= 160
@@ -251,7 +290,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'scheduleId', 'scheduleTitle', 'distributionDate', 'nidNumber', 'beneficiaryName',
-          'cardNumber', 'totalPrice', 'collectedBy', 'collectorName', 'collectorNid', 'attendanceConfirmed',
+          'cardNumber', 'totalPrice', 'ward', 'deliveredItems', 'stockDeductedRef',
+          'collectedBy', 'collectorName', 'collectorNid', 'attendanceConfirmed',
           'ownerUid', 'ownerEmail', 'confirmedByUid', 'confirmedByEmail', 'confirmedAt'
         ])
         && isValidId(data.scheduleId)
@@ -261,6 +301,9 @@ service cloud.firestore {
         && data.beneficiaryName is string && data.beneficiaryName.size() >= 2 && data.beneficiaryName.size() <= 100
         && data.cardNumber is string && data.cardNumber.size() >= 4 && data.cardNumber.size() <= 32
         && (data.totalPrice is int || data.totalPrice is float) && data.totalPrice >= 0 && data.totalPrice <= 10000000
+        && (!data.keys().hasAny(['ward']) || (data.ward is string && data.ward.size() <= 80))
+        && (!data.keys().hasAny(['deliveredItems']) || (data.deliveredItems is list && data.deliveredItems.size() <= 30 && (data.deliveredItems.size() == 0 || data.deliveredItems[0] is map)))
+        && (!data.keys().hasAny(['stockDeductedRef']) || (data.stockDeductedRef is string && data.stockDeductedRef.size() <= 64))
         && (!data.keys().hasAny(['collectedBy']) || data.collectedBy in ['beneficiary', 'nominee'])
         && (!data.keys().hasAny(['collectorName']) || (data.collectorName is string && data.collectorName.size() <= 100))
         && (!data.keys().hasAny(['collectorNid']) || (data.collectorNid is string && data.collectorNid.size() <= 17))
@@ -281,7 +324,9 @@ service cloud.firestore {
         ])
         && data.type in [
           'distribution_announcement', 'delivery_confirmed', 'account_approved', 'account_rejected',
-          'price_update', 'schedule_change', 'distribution_cancelled', 'correction_requested', 'account_status'
+          'price_update', 'schedule_change', 'schedule_time_update', 'schedule_location_update',
+          'distribution_cancelled', 'distribution_rescheduled', 'correction_requested', 'account_status',
+          'support_reply', 'complaint_assigned', 'low_stock_alert', 'security_alert', 'backup_alert', 'profile_change_status'
         ]
         && data.title is string && data.title.size() >= 2 && data.title.size() <= 140
         && data.message is string && data.message.size() >= 2 && data.message.size() <= 1200
@@ -296,13 +341,28 @@ service cloud.firestore {
 
     function isValidAuditLog(data) {
       return data.keys().hasAll(['category', 'action', 'details', 'actorEmail', 'actorRole', 'createdAt'])
-        && data.keys().hasOnly(['category', 'action', 'details', 'actorEmail', 'actorRole', 'targetId', 'createdAtIso', 'createdAt'])
-        && data.category in ['login', 'logout', 'user_management', 'sub_admin', 'product', 'schedule', 'distribution', 'notification', 'settings', 'backup', 'profile']
+        && data.keys().hasOnly([
+          'logCode', 'category', 'action', 'details', 'actorUid', 'actorEmail', 'actorRole',
+          'targetId', 'previousValue', 'newValue', 'area', 'result', 'requestId',
+          'createdAtIso', 'createdAt'
+        ])
+        && (!data.keys().hasAny(['logCode']) || (data.logCode is string && data.logCode.size() <= 40))
+        && data.category in [
+          'login', 'logout', 'user_management', 'sub_admin', 'product', 'stock', 'limit',
+          'complaint', 'schedule', 'distribution', 'notification', 'settings', 'backup',
+          'fraud', 'offline_sync', 'report', 'profile'
+        ]
         && data.action is string && data.action.size() >= 1 && data.action.size() <= 120
         && data.details is string && data.details.size() <= 400
+        && (!data.keys().hasAny(['actorUid']) || (data.actorUid is string && data.actorUid.size() <= 128))
         && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 160
         && data.actorRole in ['admin', 'sub_admin', 'citizen']
         && (!data.keys().hasAny(['targetId']) || (data.targetId is string && data.targetId.size() <= 160))
+        && (!data.keys().hasAny(['previousValue']) || (data.previousValue is string && data.previousValue.size() <= 240))
+        && (!data.keys().hasAny(['newValue']) || (data.newValue is string && data.newValue.size() <= 240))
+        && (!data.keys().hasAny(['area']) || (data.area is string && data.area.size() <= 80))
+        && (!data.keys().hasAny(['result']) || data.result in ['success', 'failure', 'blocked'])
+        && (!data.keys().hasAny(['requestId']) || (data.requestId is string && data.requestId.size() <= 80))
         && (!data.keys().hasAny(['createdAtIso']) || (data.createdAtIso is string && data.createdAtIso.size() <= 40))
         && data.createdAt is timestamp;
     }
@@ -312,15 +372,24 @@ service cloud.firestore {
           'type', 'productId', 'productName', 'quantity', 'createdBy', 'createdAt'
         ])
         && data.keys().hasOnly([
-          'type', 'productId', 'productName', 'quantity', 'ward', 'note', 'createdBy', 'createdAt'
+          'referenceId', 'type', 'productId', 'productName', 'quantity', 'balanceAfter',
+          'scheduleId', 'scheduleTitle', 'distributionRecordId', 'supplierOrSource',
+          'ward', 'note', 'createdBy', 'createdAtIso', 'createdAt'
         ])
-        && data.type in ['stock_in', 'distribution_deduct', 'adjustment']
+        && (!data.keys().hasAny(['referenceId']) || (data.referenceId is string && data.referenceId.size() <= 64))
+        && data.type in ['stock_in', 'purchase', 'distribution_deduct', 'adjustment', 'reservation', 'reservation_release']
         && isValidId(data.productId)
         && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 100
         && (data.quantity is int || data.quantity is float) && data.quantity >= -10000000 && data.quantity <= 10000000
+        && (!data.keys().hasAny(['balanceAfter']) || ((data.balanceAfter is int || data.balanceAfter is float) && data.balanceAfter >= 0 && data.balanceAfter <= 10000000))
+        && (!data.keys().hasAny(['scheduleId']) || (data.scheduleId is string && data.scheduleId.size() <= 128))
+        && (!data.keys().hasAny(['scheduleTitle']) || (data.scheduleTitle is string && data.scheduleTitle.size() <= 120))
+        && (!data.keys().hasAny(['distributionRecordId']) || (data.distributionRecordId is string && data.distributionRecordId.size() <= 160))
+        && (!data.keys().hasAny(['supplierOrSource']) || (data.supplierOrSource is string && data.supplierOrSource.size() <= 120))
         && (!data.keys().hasAny(['ward']) || (data.ward is string && data.ward.size() <= 80))
-        && (!data.keys().hasAny(['note']) || (data.note is string && data.note.size() <= 200))
+        && (!data.keys().hasAny(['note']) || (data.note is string && data.note.size() <= 250))
         && data.createdBy is string && data.createdBy.size() >= 3 && data.createdBy.size() <= 160
+        && (!data.keys().hasAny(['createdAtIso']) || (data.createdAtIso is string && data.createdAtIso.size() <= 40))
         && data.createdAt is timestamp;
     }
 
@@ -372,6 +441,224 @@ service cloud.firestore {
         && data.passwordHash is string && data.passwordHash.size() >= 20 && data.passwordHash.size() <= 220
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidSupportTicket(data) {
+      return data.keys().hasAll([
+          'category', 'subject', 'description', 'citizenName', 'ownerUid', 'ownerEmail', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ticketCode', 'category', 'subject', 'description', 'contactPhone', 'nidNumber', 'cardNumber',
+          'citizenName', 'ward', 'attachmentUrl', 'attachmentName',
+          'ownerUid', 'ownerEmail', 'status', 'assignedToEmail', 'assignedToName',
+          'staffReply', 'resolutionReport', 'handledBy', 'history',
+          'createdAtIso', 'updatedAtIso', 'createdAt', 'updatedAt'
+        ])
+        && (!data.keys().hasAny(['ticketCode']) || (data.ticketCode is string && data.ticketCode.size() >= 4 && data.ticketCode.size() <= 32))
+        && data.category in [
+          'registration_problem', 'id_card_problem', 'product_distribution_problem',
+          'product_quantity_problem', 'product_quality_problem', 'staff_behaviour',
+          'payment_price_problem', 'other_issues',
+          'complaint', 'problem_report', 'id_card_help', 'registration_help', 'distribution_help'
+        ]
+        && data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 140
+        && data.description is string && data.description.size() >= 5 && data.description.size() <= 1000
+        && (!data.keys().hasAny(['contactPhone']) || (data.contactPhone is string && (data.contactPhone.size() == 0 || (data.contactPhone.size() == 11 && data.contactPhone.matches('^01[0-9]{9}$')))))
+        && (!data.keys().hasAny(['nidNumber']) || (data.nidNumber is string && (data.nidNumber.size() == 0 || isValidNid(data.nidNumber))))
+        && (!data.keys().hasAny(['cardNumber']) || (data.cardNumber is string && data.cardNumber.size() <= 32))
+        && data.citizenName is string && data.citizenName.size() >= 1 && data.citizenName.size() <= 100
+        && (!data.keys().hasAny(['ward']) || (data.ward is string && data.ward.size() <= 80))
+        && (!data.keys().hasAny(['attachmentUrl']) || (
+          data.attachmentUrl is string
+          && data.attachmentUrl.size() <= 100000
+          && (data.attachmentUrl == '' || data.attachmentUrl.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$'))
+        ))
+        && (!data.keys().hasAny(['attachmentName']) || (data.attachmentName is string && data.attachmentName.size() <= 120))
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 160
+        && data.status in [
+          'submitted', 'under_review', 'assigned', 'in_progress', 'resolved', 'rejected', 'closed',
+          'open', 'in_review'
+        ]
+        && (!data.keys().hasAny(['assignedToEmail']) || (data.assignedToEmail is string && data.assignedToEmail.size() <= 160))
+        && (!data.keys().hasAny(['assignedToName']) || (data.assignedToName is string && data.assignedToName.size() <= 100))
+        && (!data.keys().hasAny(['staffReply']) || (data.staffReply is string && data.staffReply.size() <= 600))
+        && (!data.keys().hasAny(['resolutionReport']) || (data.resolutionReport is string && data.resolutionReport.size() <= 800))
+        && (!data.keys().hasAny(['handledBy']) || (data.handledBy is string && data.handledBy.size() <= 160))
+        && (!data.keys().hasAny(['history']) || (data.history is list && data.history.size() <= 30 && (data.history.size() == 0 || data.history[0] is map)))
+        && (!data.keys().hasAny(['createdAtIso']) || (data.createdAtIso is string && data.createdAtIso.size() <= 40))
+        && (!data.keys().hasAny(['updatedAtIso']) || (data.updatedAtIso is string && data.updatedAtIso.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBeneficiaryLimit(data) {
+      return data.keys().hasAll([
+          'nidNumber', 'beneficiaryName', 'productLimits', 'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'nidNumber', 'beneficiaryName', 'cardNumber', 'ownerUid', 'ownerEmail', 'ward',
+          'monthKey', 'hasSpecialQuota', 'specialQuotaReason', 'productLimits',
+          'updatedBy', 'updatedAtIso', 'updatedAt'
+        ])
+        && isValidNid(data.nidNumber)
+        && data.beneficiaryName is string && data.beneficiaryName.size() >= 1 && data.beneficiaryName.size() <= 100
+        && (!data.keys().hasAny(['cardNumber']) || (data.cardNumber is string && data.cardNumber.size() <= 32))
+        && (!data.keys().hasAny(['ownerUid']) || (data.ownerUid is string && data.ownerUid.size() <= 128))
+        && (!data.keys().hasAny(['ownerEmail']) || (data.ownerEmail is string && data.ownerEmail.size() <= 160))
+        && (!data.keys().hasAny(['ward']) || (data.ward is string && data.ward.size() <= 80))
+        && (!data.keys().hasAny(['monthKey']) || (data.monthKey is string && (data.monthKey == '' || data.monthKey.matches('^[0-9]{4}-[0-9]{2}$'))))
+        && (!data.keys().hasAny(['hasSpecialQuota']) || data.hasSpecialQuota is bool)
+        && (!data.keys().hasAny(['specialQuotaReason']) || (data.specialQuotaReason is string && data.specialQuotaReason.size() <= 250))
+        && data.productLimits is map && data.productLimits.size() <= 50
+        && data.updatedBy is string && data.updatedBy.size() >= 3 && data.updatedBy.size() <= 160
+        && (!data.keys().hasAny(['updatedAtIso']) || (data.updatedAtIso is string && data.updatedAtIso.size() <= 40))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBeneficiaryUsage(data) {
+      return data.keys().hasAll([
+          'nidNumber', 'monthKey', 'receivedByProduct', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'nidNumber', 'monthKey', 'ownerUid', 'ownerEmail', 'receivedByProduct', 'updatedAtIso', 'updatedAt'
+        ])
+        && isValidNid(data.nidNumber)
+        && data.monthKey is string && data.monthKey.size() == 7 && data.monthKey.matches('^[0-9]{4}-[0-9]{2}$')
+        && (!data.keys().hasAny(['ownerUid']) || (data.ownerUid is string && data.ownerUid.size() <= 128))
+        && (!data.keys().hasAny(['ownerEmail']) || (data.ownerEmail is string && data.ownerEmail.size() <= 160))
+        && data.receivedByProduct is map && data.receivedByProduct.size() <= 50
+        && (!data.keys().hasAny(['updatedAtIso']) || (data.updatedAtIso is string && data.updatedAtIso.size() <= 40))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProfileChangeRequest(data) {
+      return data.keys().hasAll([
+          'nidNumber', 'cardNumber', 'currentName', 'reason', 'ownerUid', 'ownerEmail', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'nidNumber', 'cardNumber', 'currentName', 'requestedName', 'requestedFatherName',
+          'requestedMotherName', 'requestedPhone', 'phoneOtpVerified', 'reason', 'ward',
+          'ownerUid', 'ownerEmail', 'status', 'reviewNote', 'reviewedBy',
+          'createdAtIso', 'updatedAtIso', 'createdAt', 'updatedAt'
+        ])
+        && isValidNid(data.nidNumber)
+        && data.cardNumber is string && data.cardNumber.size() >= 1 && data.cardNumber.size() <= 32
+        && data.currentName is string && data.currentName.size() >= 2 && data.currentName.size() <= 100
+        && (!data.keys().hasAny(['requestedName']) || (data.requestedName is string && data.requestedName.size() <= 100))
+        && (!data.keys().hasAny(['requestedFatherName']) || (data.requestedFatherName is string && data.requestedFatherName.size() <= 100))
+        && (!data.keys().hasAny(['requestedMotherName']) || (data.requestedMotherName is string && data.requestedMotherName.size() <= 100))
+        && (!data.keys().hasAny(['requestedPhone']) || (data.requestedPhone is string && (data.requestedPhone.size() == 0 || (data.requestedPhone.size() == 11 && data.requestedPhone.matches('^01[0-9]{9}$')))))
+        && (!data.keys().hasAny(['phoneOtpVerified']) || data.phoneOtpVerified is bool)
+        && data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 400
+        && (!data.keys().hasAny(['ward']) || (data.ward is string && data.ward.size() <= 80))
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 160
+        && data.status in ['pending', 'approved', 'rejected']
+        && (!data.keys().hasAny(['reviewNote']) || (data.reviewNote is string && data.reviewNote.size() <= 300))
+        && (!data.keys().hasAny(['reviewedBy']) || (data.reviewedBy is string && data.reviewedBy.size() <= 160))
+        && (!data.keys().hasAny(['createdAtIso']) || (data.createdAtIso is string && data.createdAtIso.size() <= 40))
+        && (!data.keys().hasAny(['updatedAtIso']) || (data.updatedAtIso is string && data.updatedAtIso.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFraudAlert(data) {
+      return data.keys().hasAll([
+          'alertCode', 'type', 'severity', 'status', 'title', 'description',
+          'source', 'reportedByEmail', 'reportedByRole', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'alertCode', 'type', 'severity', 'status', 'title', 'description',
+          'maskedNid', 'targetNid', 'targetCardNumber', 'targetName', 'targetOwnerEmail',
+          'scheduleId', 'ward', 'source', 'reportedByEmail', 'reportedByRole',
+          'reviewedByEmail', 'customerNotified', 'accountSuspendedAction',
+          'notes', 'fingerprint', 'createdAtIso', 'updatedAtIso', 'createdAt', 'updatedAt'
+        ])
+        && data.alertCode is string && data.alertCode.size() >= 4 && data.alertCode.size() <= 40
+        && data.type in [
+          'duplicate_qr_scan', 'repeated_distribution_attempt', 'invalid_qr_code',
+          'suspended_user_access', 'multiple_registration_attempts', 'unusual_login_attempts',
+          'abnormal_distribution_frequency', 'unauthorized_area_access', 'suspicious_stock_adjustment',
+          'unusual_limit_change', 'repeated_failed_verification', 'shared_account_info'
+        ]
+        && data.severity in ['low', 'medium', 'high', 'critical']
+        && data.status in ['open', 'under_review', 'escalated', 'resolved', 'false_positive']
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 140
+        && data.description is string && data.description.size() >= 2 && data.description.size() <= 600
+        && (!data.keys().hasAny(['maskedNid']) || (data.maskedNid is string && data.maskedNid.size() <= 32))
+        && (!data.keys().hasAny(['targetNid']) || (data.targetNid is string && (data.targetNid == '' || isValidNid(data.targetNid))))
+        && (!data.keys().hasAny(['targetCardNumber']) || (data.targetCardNumber is string && data.targetCardNumber.size() <= 32))
+        && (!data.keys().hasAny(['targetName']) || (data.targetName is string && data.targetName.size() <= 100))
+        && (!data.keys().hasAny(['targetOwnerEmail']) || (data.targetOwnerEmail is string && data.targetOwnerEmail.size() <= 160))
+        && (!data.keys().hasAny(['scheduleId']) || (data.scheduleId is string && data.scheduleId.size() <= 128))
+        && (!data.keys().hasAny(['ward']) || (data.ward is string && data.ward.size() <= 80))
+        && data.source in ['auto_qr', 'auto_scan', 'sub_admin_report', 'admin_manual']
+        && data.reportedByEmail is string && data.reportedByEmail.size() >= 3 && data.reportedByEmail.size() <= 160
+        && data.reportedByRole in ['admin', 'sub_admin']
+        && (!data.keys().hasAny(['reviewedByEmail']) || (data.reviewedByEmail is string && data.reviewedByEmail.size() <= 160))
+        && (!data.keys().hasAny(['customerNotified']) || data.customerNotified is bool)
+        && (!data.keys().hasAny(['accountSuspendedAction']) || data.accountSuspendedAction is bool)
+        && (!data.keys().hasAny(['notes']) || (data.notes is list && data.notes.size() <= 30 && (data.notes.size() == 0 || data.notes[0] is map)))
+        && (!data.keys().hasAny(['fingerprint']) || (data.fingerprint is string && data.fingerprint.size() <= 120))
+        && (!data.keys().hasAny(['createdAtIso']) || (data.createdAtIso is string && data.createdAtIso.size() <= 40))
+        && (!data.keys().hasAny(['updatedAtIso']) || (data.updatedAtIso is string && data.updatedAtIso.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBackupHistory(data) {
+      return data.keys().hasAll(['backupCode', 'kind', 'status', 'counts', 'actorEmail', 'createdAt'])
+        && data.keys().hasOnly([
+          'backupCode', 'kind', 'status', 'counts', 'sizeBytes', 'checksumSha256',
+          'storagePolicyNote', 'errorMessage', 'restoredCount', 'skippedCount',
+          'actorEmail', 'createdAtIso', 'createdAt'
+        ])
+        && data.backupCode is string && data.backupCode.size() >= 4 && data.backupCode.size() <= 40
+        && data.kind in [
+          'manual', 'scheduled_daily', 'scheduled_weekly', 'scheduled_monthly',
+          'pre_restore_snapshot', 'restore', 'recovery_test'
+        ]
+        && data.status in ['success', 'failed', 'verified']
+        && data.counts is map && data.counts.size() <= 12
+        && (!data.keys().hasAny(['sizeBytes']) || ((data.sizeBytes is int || data.sizeBytes is float) && data.sizeBytes >= 0 && data.sizeBytes <= 500000000))
+        && (!data.keys().hasAny(['checksumSha256']) || (data.checksumSha256 is string && data.checksumSha256.size() <= 64))
+        && (!data.keys().hasAny(['storagePolicyNote']) || (data.storagePolicyNote is string && data.storagePolicyNote.size() <= 240))
+        && (!data.keys().hasAny(['errorMessage']) || (data.errorMessage is string && data.errorMessage.size() <= 300))
+        && (!data.keys().hasAny(['restoredCount']) || ((data.restoredCount is int || data.restoredCount is float) && data.restoredCount >= 0 && data.restoredCount <= 100000))
+        && (!data.keys().hasAny(['skippedCount']) || ((data.skippedCount is int || data.skippedCount is float) && data.skippedCount >= 0 && data.skippedCount <= 100000))
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 160
+        && (!data.keys().hasAny(['createdAtIso']) || (data.createdAtIso is string && data.createdAtIso.size() <= 40))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidOfflineSyncRecord(data) {
+      return data.keys().hasAll([
+          'idempotencyKey', 'recordId', 'scheduleId', 'scheduleTitle', 'distributionDate',
+          'maskedNid', 'cardNumber', 'beneficiaryName', 'outcome', 'serverVerified',
+          'actorEmail', 'queuedAtIso', 'syncedAtIso', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'idempotencyKey', 'recordId', 'scheduleId', 'scheduleTitle', 'distributionDate',
+          'maskedNid', 'cardNumber', 'beneficiaryName', 'ward', 'outcome', 'reason',
+          'serverVerified', 'actorEmail', 'queuedAtIso', 'syncedAtIso', 'createdAt'
+        ])
+        && data.idempotencyKey is string && data.idempotencyKey.size() >= 6 && data.idempotencyKey.size() <= 80
+        && data.recordId is string && data.recordId.size() >= 4 && data.recordId.size() <= 160
+        && data.scheduleId is string && data.scheduleId.size() >= 1 && data.scheduleId.size() <= 128
+        && data.scheduleTitle is string && data.scheduleTitle.size() >= 1 && data.scheduleTitle.size() <= 120
+        && data.distributionDate is string && data.distributionDate.size() == 10 && data.distributionDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.maskedNid is string && data.maskedNid.size() >= 4 && data.maskedNid.size() <= 32
+        && data.cardNumber is string && data.cardNumber.size() >= 1 && data.cardNumber.size() <= 32
+        && data.beneficiaryName is string && data.beneficiaryName.size() >= 1 && data.beneficiaryName.size() <= 100
+        && (!data.keys().hasAny(['ward']) || (data.ward is string && data.ward.size() <= 80))
+        && data.outcome in ['synced', 'duplicate_blocked', 'cancelled_blocked', 'locked_blocked', 'limit_blocked', 'out_of_stock', 'failed']
+        && (!data.keys().hasAny(['reason']) || (data.reason is string && data.reason.size() <= 300))
+        && data.serverVerified is bool
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 160
+        && data.queuedAtIso is string && data.queuedAtIso.size() <= 40
+        && data.syncedAtIso is string && data.syncedAtIso.size() <= 40
+        && data.createdAt is timestamp;
     }
 
     // ---------------------------------------------------------
@@ -539,7 +826,7 @@ service cloud.firestore {
             && incoming().status == existing().status
             && (incoming().ownerUid == request.auth.uid || incoming().ownerUid == existing().ownerUid)
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'ownerUid', 'phone', 'photoUrl', 'ward', 'center', 'nomineeName', 'nomineeRelation', 'nomineeNid', 'nomineePhone', 'updatedAt'
+              'ownerUid', 'photoUrl', 'ward', 'center', 'nomineeName', 'nomineeRelation', 'nomineeNid', 'nomineePhone', 'updatedAt'
             ])
           )
           || (
@@ -674,6 +961,209 @@ service cloud.firestore {
       allow create: if isStaff()
         && isValidId(logId)
         && isValidAuditLog(incoming())
+        && incoming().actorEmail == userEmail()
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /supportTickets/{ticketId} {
+      allow get: if isVerifiedUser() && isValidId(ticketId) && (
+        isStaff()
+        || resource.data.ownerUid == request.auth.uid
+        || resource.data.ownerEmail == userEmail()
+      );
+      allow list: if isVerifiedUser() && (
+        isStaff()
+        || resource.data.ownerUid == request.auth.uid
+        || resource.data.ownerEmail == userEmail()
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(ticketId)
+        && isValidSupportTicket(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().ownerEmail == userEmail()
+        && incoming().status in ['submitted', 'open']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaff()
+        && isValidId(ticketId)
+        && isValidSupportTicket(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().ownerEmail == existing().ownerEmail
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'assignedToEmail', 'assignedToName',
+              'staffReply', 'resolutionReport', 'handledBy', 'history', 'updatedAtIso', 'updatedAt'
+            ])
+          )
+          || (
+            isSubAdmin()
+            && existing().status != 'closed'
+            && incoming().status in ['under_review', 'in_progress', 'resolved', 'rejected']
+            && (!existing().keys().hasAny(['assignedToEmail']) || existing().assignedToEmail == '' || existing().assignedToEmail == userEmail())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'staffReply', 'resolutionReport', 'handledBy', 'history', 'updatedAtIso', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(ticketId);
+    }
+
+    match /beneficiaryLimits/{nidNumber} {
+      allow get: if isVerifiedUser() && isValidNid(nidNumber) && (
+        isStaff()
+        || resource.data.ownerUid == request.auth.uid
+        || resource.data.ownerEmail == userEmail()
+      );
+      allow list: if isVerifiedUser() && (
+        isStaff()
+        || resource.data.ownerUid == request.auth.uid
+        || resource.data.ownerEmail == userEmail()
+      );
+      allow create: if isAdmin()
+        && isValidNid(nidNumber)
+        && isValidBeneficiaryLimit(incoming())
+        && incoming().nidNumber == nidNumber
+        && exists(/databases/$(database)/documents/beneficiaries/$(nidNumber))
+        && incoming().updatedBy == userEmail()
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidNid(nidNumber)
+        && isValidBeneficiaryLimit(incoming())
+        && incoming().nidNumber == existing().nidNumber
+        && incoming().updatedBy == userEmail()
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'beneficiaryName', 'cardNumber', 'ownerUid', 'ownerEmail', 'ward',
+          'monthKey', 'hasSpecialQuota', 'specialQuotaReason', 'productLimits',
+          'updatedBy', 'updatedAtIso', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidNid(nidNumber);
+    }
+
+    match /beneficiaryUsage/{usageId} {
+      allow get: if isVerifiedUser() && isValidId(usageId) && (
+        isStaff()
+        || resource.data.ownerUid == request.auth.uid
+        || resource.data.ownerEmail == userEmail()
+      );
+      allow list: if isVerifiedUser() && (
+        isStaff()
+        || resource.data.ownerUid == request.auth.uid
+        || resource.data.ownerEmail == userEmail()
+      );
+      allow create: if isStaff()
+        && isValidId(usageId)
+        && isValidBeneficiaryUsage(incoming())
+        && usageId == incoming().nidNumber + '_' + incoming().monthKey
+        && exists(/databases/$(database)/documents/beneficiaries/$(incoming().nidNumber))
+        && incoming().updatedAt == request.time;
+      allow update: if isStaff()
+        && isValidId(usageId)
+        && isValidBeneficiaryUsage(incoming())
+        && incoming().nidNumber == existing().nidNumber
+        && incoming().monthKey == existing().monthKey
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'ownerUid', 'ownerEmail', 'receivedByProduct', 'updatedAtIso', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /profileChangeRequests/{requestId} {
+      allow get: if isVerifiedUser() && isValidId(requestId) && (
+        isStaff()
+        || resource.data.ownerUid == request.auth.uid
+        || resource.data.ownerEmail == userEmail()
+      );
+      allow list: if isVerifiedUser() && (
+        isStaff()
+        || resource.data.ownerUid == request.auth.uid
+        || resource.data.ownerEmail == userEmail()
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(requestId)
+        && isValidProfileChangeRequest(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().ownerEmail == userEmail()
+        && incoming().status == 'pending'
+        && exists(/databases/$(database)/documents/beneficiaries/$(incoming().nidNumber))
+        && (
+          get(/databases/$(database)/documents/beneficiaries/$(incoming().nidNumber)).data.ownerUid == request.auth.uid
+          || get(/databases/$(database)/documents/beneficiaries/$(incoming().nidNumber)).data.ownerEmail == userEmail()
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(requestId)
+        && isValidProfileChangeRequest(incoming())
+        && incoming().nidNumber == existing().nidNumber
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().ownerEmail == existing().ownerEmail
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'reviewNote', 'reviewedBy', 'updatedAtIso', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(requestId);
+    }
+
+    match /fraudAlerts/{alertId} {
+      allow get, list: if isStaff();
+      allow create: if isStaff()
+        && isValidId(alertId)
+        && isValidFraudAlert(incoming())
+        && incoming().reportedByEmail == userEmail()
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaff()
+        && isValidId(alertId)
+        && isValidFraudAlert(incoming())
+        && incoming().alertCode == existing().alertCode
+        && incoming().type == existing().type
+        && incoming().reportedByEmail == existing().reportedByEmail
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'severity', 'status', 'reviewedByEmail', 'customerNotified',
+              'accountSuspendedAction', 'notes', 'updatedAtIso', 'updatedAt'
+            ])
+          )
+          || (
+            isSubAdmin()
+            && existing().status in ['open', 'under_review']
+            && incoming().status in ['open', 'under_review', 'escalated']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'notes', 'updatedAtIso', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /backupHistory/{backupId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(backupId)
+        && isValidBackupHistory(incoming())
+        && incoming().actorEmail == userEmail()
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /offlineSyncRecords/{syncId} {
+      allow get, list: if isAdmin() || (isSubAdmin() && resource.data.actorEmail == userEmail());
+      allow create: if isStaff()
+        && isValidId(syncId)
+        && isValidOfflineSyncRecord(incoming())
         && incoming().actorEmail == userEmail()
         && incoming().createdAt == request.time;
       allow update, delete: if false;

@@ -7,41 +7,63 @@ export function generateCardNumber(nidNumber: string): string {
   return `JS-${year}-${tail}-${rand}`;
 }
 
-export function generateQrToken(nidNumber: string): string {
-  const randomBytes = new Uint8Array(6);
+/**
+ * Generates an opaque, cryptographically random, revocable QR token
+ * with ZERO embedded NID digits or personal information.
+ */
+export function generateQrToken(_nidNumber?: string): string {
+  const randomBytes = new Uint8Array(12);
   crypto.getRandomValues(randomBytes);
   const hex = Array.from(randomBytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  return `FP-${nidNumber.slice(-4)}-${hex.toUpperCase()}`;
+  return `TCB-${hex.toUpperCase()}`;
 }
 
-export function buildQrPayload(nidNumber: string, cardNumber: string, qrToken: string): string {
+/**
+ * Encodes ONLY the revocable unique QR token inside the QR code (v: 2).
+ * Never embeds NID number, phone number, name, or other personal data.
+ */
+export function buildQrPayload(qrToken: string): string {
   return JSON.stringify({
-    v: 1,
-    nid: nidNumber,
-    card: cardNumber,
+    v: 2,
     tok: qrToken,
   });
 }
 
 export interface ParsedQrPayload {
-  nid: string;
+  nid?: string;
   card?: string;
   tok?: string;
+  version?: 1 | 2;
 }
+
+const OPAQUE_TOKEN_REGEX = /^(TCB-[A-F0-9]{12,64}|FP-[0-9]{4}-[A-F0-9]{8,32}|FPQR-[A-Z0-9\-]{4,40})$/i;
 
 export function parseScannedQrInput(raw: string): ParsedQrPayload | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  // 1. JSON payload encoded by DigitalIdCard
+  // 1. JSON payload encoded by DigitalIdCard (supports v2 token-only & legacy v1)
   if (trimmed.startsWith('{')) {
     try {
-      const parsed = JSON.parse(trimmed) as { nid?: string; card?: string; tok?: string };
+      const parsed = JSON.parse(trimmed) as { v?: number; nid?: string; card?: string; tok?: string };
+      if (typeof parsed.tok === 'string' && parsed.tok.trim().length >= 8 && parsed.tok.trim().length <= 120) {
+        const cleanTok = parsed.tok.trim();
+        const validNid =
+          typeof parsed.nid === 'string' && VALIDATION_RULES.NID_REGEX.test(parsed.nid.trim())
+            ? parsed.nid.trim()
+            : undefined;
+        return {
+          tok: cleanTok,
+          nid: validNid,
+          card: typeof parsed.card === 'string' ? parsed.card.trim() : undefined,
+          version: validNid ? 1 : 2,
+        };
+      }
       if (parsed.nid && VALIDATION_RULES.NID_REGEX.test(parsed.nid)) {
         return {
           nid: parsed.nid,
           card: parsed.card,
-          tok: parsed.tok,
+          version: 1,
         };
       }
     } catch {
@@ -49,9 +71,15 @@ export function parseScannedQrInput(raw: string): ParsedQrPayload | null {
     }
   }
 
-  // 2. Direct NID digits
-  if (VALIDATION_RULES.NID_REGEX.test(trimmed)) {
-    return { nid: trimmed };
+  // 2. Direct opaque token (TCB-... or FP-...)
+  if (OPAQUE_TOKEN_REGEX.test(trimmed)) {
+    return { tok: trimmed.toUpperCase(), version: 2 };
+  }
+
+  // 3. Direct NID digits (manual staff lookup)
+  const digitsOnly = normalizeDigits(trimmed).replace(/\s+/g, '');
+  if (VALIDATION_RULES.NID_REGEX.test(digitsOnly)) {
+    return { nid: digitsOnly };
   }
 
   return null;

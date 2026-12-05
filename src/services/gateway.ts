@@ -274,3 +274,89 @@ export async function verifyPasswordOnServer(
     return { ok: false, valid: false, error: 'পাসওয়ার্ড যাচাই করতে সার্ভারের সাথে সংযোগ ব্যর্থ।' };
   }
 }
+
+export interface ServerEligibilityRow {
+  productId: string;
+  productName: string;
+  unit: string;
+  allowedMonthly: number;
+  perDistributionLimit: number;
+  alreadyReceived: number;
+  requestedQty: number;
+  remainingBefore: number;
+  remainingAfter: number;
+  availableStock?: number;
+  eligible: boolean;
+  reason?: string;
+}
+
+export interface ServerEligibilityResult {
+  ok: boolean;
+  eligible: boolean;
+  source: 'firestore_server' | 'fallback';
+  blockedCode?:
+    | 'UNAUTHORIZED'
+    | 'SCHEDULE_NOT_FOUND'
+    | 'SCHEDULE_CANCELLED'
+    | 'SCHEDULE_LOCKED'
+    | 'BENEFICIARY_NOT_FOUND'
+    | 'BENEFICIARY_NOT_APPROVED'
+    | 'BENEFICIARY_SUSPENDED'
+    | 'DUPLICATE_DISTRIBUTION'
+    | 'OUT_OF_STOCK'
+    | 'LIMIT_EXCEEDED';
+  blockingReasons: string[];
+  rows?: ServerEligibilityRow[];
+  error?: string;
+}
+
+export async function verifyDistributionEligibilityOnServer(params: {
+  nidNumber: string;
+  scheduleId: string;
+  distributionDate: string;
+  monthlyFrequency?: number;
+  items?: Array<{ productId: string; quantity: number }>;
+  clientLimitOverride?: Record<
+    string,
+    { monthlyLimit: number; perDistributionLimit?: number; specialQuota?: number }
+  >;
+  clientMonthlyReceived?: Record<string, number>;
+}): Promise<ServerEligibilityResult> {
+  try {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/distribution/verify-eligibility', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(params),
+    });
+    const data = await safeParseJson<ServerEligibilityResult>(res);
+    if (res.status === 401 || res.status === 403) {
+      return {
+        ok: false,
+        eligible: false,
+        source: 'firestore_server',
+        blockedCode: 'UNAUTHORIZED',
+        blockingReasons: [data?.error || 'বিতরণ যাচাইয়ের অনুমতি নেই।'],
+      };
+    }
+    if (!res.ok || !data) {
+      return {
+        ok: false,
+        eligible: true,
+        source: 'fallback',
+        blockingReasons: [],
+        error: data?.error || 'সার্ভার যাচাই অস্থায়ীভাবে অনুপলব্ধ।',
+      };
+    }
+    return data;
+  } catch {
+    return {
+      ok: false,
+      eligible: true,
+      source: 'fallback',
+      blockingReasons: [],
+      error: 'সার্ভারের সাথে সংযোগ পাওয়া যায়নি (অফলাইন/লোকাল যাচাই চালু)।',
+    };
+  }
+}
+

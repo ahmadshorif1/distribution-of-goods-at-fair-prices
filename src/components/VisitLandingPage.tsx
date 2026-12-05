@@ -18,6 +18,9 @@ import {
   Loader2,
   AlertCircle,
   CreditCard,
+  Eye,
+  EyeOff,
+  Lock,
 } from 'lucide-react';
 import { BrandMark } from './BrandMark';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -27,8 +30,11 @@ import heroDistributionImg from '../assets/images/fair_price_distribution_hero_1
 
 export interface CitizenAuthPayload {
   nidName: string;
-  nidNumber: string;
+  fatherName?: string;
+  motherName?: string;
+  nidNumber?: string;
   phone: string;
+  password: string;
   intent: 'signup' | 'login';
 }
 
@@ -111,17 +117,25 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
   const [activeNav, setActiveNav] = useState<'home' | 'products' | 'schedule' | 'notif' | 'help'>('home');
   const [highContrast, setHighContrast] = useState(false);
 
-  // 3 Mandatory Citizen Fields (NID Name, NID Number, Mobile Number as Password)
+  // Sign Up fields (6): Full Name, Father's Name, Mother's Name, NID Number, Phone Number, Password
+  // Login fields (3): NID Name, Registered Phone Number, Password
   const [nidName, setNidName] = useState('');
+  const [fatherName, setFatherName] = useState('');
+  const [motherName, setMotherName] = useState('');
   const [nidNumber, setNidNumber] = useState('');
   const [mobileNumber, setMobileNumber] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
 
   const [localError, setLocalError] = useState<string | null>(null);
   const [heroFailed, setHeroFailed] = useState(false);
   const authCardRef = useRef<HTMLDivElement | null>(null);
   const nidNameInputRef = useRef<HTMLInputElement | null>(null);
+  const fatherNameInputRef = useRef<HTMLInputElement | null>(null);
+  const motherNameInputRef = useRef<HTMLInputElement | null>(null);
   const nidNumberInputRef = useRef<HTMLInputElement | null>(null);
   const phoneInputRef = useRef<HTMLInputElement | null>(null);
+  const passwordInputRef = useRef<HTMLInputElement | null>(null);
 
   const scrollToAuthCard = (targetMode: 'signup' | 'login') => {
     onAuthModeChange(targetMode);
@@ -136,30 +150,75 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
     onDismissAuthError?.();
 
     const cleanName = nidName.trim();
-    const cleanNid = normalizeDigits(nidNumber).replace(/[^\d]/g, '').trim();
     const cleanPhone = normalizeBdPhone(mobileNumber.trim());
+    const rawPassword = password.trim();
 
     if (cleanName.length < 2 || cleanName.length > VALIDATION_RULES.NAME_MAX) {
-      setLocalError('রিয়েল NID নাম পূরণ করা আবশ্যক (কমপক্ষে ২ অক্ষর)।');
+      setLocalError('জাতীয় পরিচয়পত্র (NID) অনুযায়ী পূর্ণ নাম পূরণ করুন (কমপক্ষে ২ অক্ষর)।');
       nidNameInputRef.current?.focus();
       return;
     }
-    if (!VALIDATION_RULES.NID_REGEX.test(cleanNid)) {
-      setLocalError('সঠিক ১০ থেকে ১৭ ডিজিটের NID নম্বর পূরণ করা আবশ্যক।');
-      nidNumberInputRef.current?.focus();
+
+    if (intent === 'signup') {
+      const cleanFather = fatherName.trim();
+      const cleanMother = motherName.trim();
+      const cleanNid = normalizeDigits(nidNumber).replace(/[^\d]/g, '').trim();
+
+      if (cleanFather.length < 2 || cleanFather.length > VALIDATION_RULES.NAME_MAX) {
+        setLocalError('পিতার পূর্ণ নাম পূরণ করা আবশ্যক (কমপক্ষে ২ অক্ষর)।');
+        fatherNameInputRef.current?.focus();
+        return;
+      }
+      if (cleanMother.length < 2 || cleanMother.length > VALIDATION_RULES.NAME_MAX) {
+        setLocalError('মাতার পূর্ণ নাম পূরণ করা আবশ্যক (কমপক্ষে ২ অক্ষর)।');
+        motherNameInputRef.current?.focus();
+        return;
+      }
+      if (!VALIDATION_RULES.NID_REGEX.test(cleanNid)) {
+        setLocalError('সঠিক ১০ থেকে ১৭ ডিজিটের NID নম্বর পূরণ করা আবশ্যক।');
+        nidNumberInputRef.current?.focus();
+        return;
+      }
+      if (!VALIDATION_RULES.PHONE_REGEX.test(cleanPhone)) {
+        setLocalError('সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (যেমন: 01712345678)।');
+        phoneInputRef.current?.focus();
+        return;
+      }
+      if (rawPassword.length < 6 || rawPassword.length > 72) {
+        setLocalError('নিরাপদ পাসওয়ার্ড দিন (কমপক্ষে ৬ থেকে ৭২ অক্ষর)।');
+        passwordInputRef.current?.focus();
+        return;
+      }
+
+      onCitizenAuth({
+        nidName: cleanName,
+        fatherName: cleanFather,
+        motherName: cleanMother,
+        nidNumber: cleanNid,
+        phone: cleanPhone,
+        password: rawPassword,
+        intent: 'signup',
+      });
       return;
     }
+
+    // Strict 3-field Login: NID Name + Registered Phone Number + Password
     if (!VALIDATION_RULES.PHONE_REGEX.test(cleanPhone)) {
-      setLocalError('পাসওয়ার্ড হিসেবে সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (যেমন: 01712345678)।');
+      setLocalError('সঠিক ১১ ডিজিটের নিবন্ধিত মোবাইল নম্বর দিন (যেমন: 01712345678)।');
       phoneInputRef.current?.focus();
+      return;
+    }
+    if (rawPassword.length < 6 || rawPassword.length > 72) {
+      setLocalError('আপনার পাসওয়ার্ড দিন (কমপক্ষে ৬ অক্ষর)।');
+      passwordInputRef.current?.focus();
       return;
     }
 
     onCitizenAuth({
       nidName: cleanName,
-      nidNumber: cleanNid,
       phone: cleanPhone,
-      intent,
+      password: rawPassword,
+      intent: 'login',
     });
   };
 
@@ -171,12 +230,16 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
   const handleHeaderAction = (targetMode: 'signup' | 'login') => {
     setLocalError(null);
     onAuthModeChange(targetMode);
-    if (!nidName.trim() || !nidNumber.trim() || !mobileNumber.trim()) {
+    const missingLogin = !nidName.trim() || !mobileNumber.trim() || !password.trim();
+    const missingSignup =
+      missingLogin || !fatherName.trim() || !motherName.trim() || !nidNumber.trim();
+
+    if ((targetMode === 'login' && missingLogin) || (targetMode === 'signup' && missingSignup)) {
       scrollToAuthCard(targetMode);
       setLocalError(
         targetMode === 'login'
-          ? 'লগইন করতে আপনার NID নাম, NID নম্বর এবং পাসওয়ার্ড হিসেবে মোবাইল নম্বরটি পূরণ করুন।'
-          : 'সাইন আপ করতে আপনার রিয়েল NID নাম, NID নম্বর এবং পাসওয়ার্ড হিসেবে মোবাইল নম্বরটি পূরণ করুন।'
+          ? 'লগইন করতে NID অনুযায়ী নাম, নিবন্ধিত মোবাইল নম্বর ও পাসওয়ার্ড পূরণ করুন।'
+          : 'Google অ্যাকাউন্ট দিয়ে সাইন আপ করতে ফর্মের ৬টি তথ্য সঠিকভাবে পূরণ করুন।'
       );
       return;
     }
@@ -474,12 +537,12 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
                   )}
                 </div>
                 <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight">
-                  {authMode === 'signup' ? 'Join Our Community' : 'Welcome Back'}
+                  {authMode === 'signup' ? 'Google দিয়ে নিবন্ধন করুন' : 'নিরাপদ লগইন'}
                 </h2>
                 <p className="text-xs text-slate-300">
                   {authMode === 'signup'
-                    ? 'রিয়েল NID নাম, NID নম্বর ও পাসওয়ার্ড হিসেবে মোবাইল নম্বর দিয়ে প্রবেশ করুন'
-                    : 'আপনার NID নাম, NID নম্বর এবং পাসওয়ার্ড হিসেবে মোবাইল নম্বর দিয়ে লগইন করুন'}
+                    ? 'শুধুমাত্র Google অ্যাকাউন্টে নিচের ৬টি তথ্য দিয়ে আবেদন জমা দিন'
+                    : 'NID কার্ডের নাম, নিবন্ধিত মোবাইল নম্বর ও পাসওয়ার্ড দিয়ে লগইন করুন'}
                 </p>
               </div>
 
@@ -530,62 +593,107 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
                 </div>
               )}
 
-              <form noValidate onSubmit={handleFormSubmit} className="space-y-3.5">
+              <form noValidate onSubmit={handleFormSubmit} className="space-y-3">
                 <div>
                   <label className="mb-1 block text-[11px] font-semibold text-cyan-200">
-                    রিয়েল NID নাম <span className="text-rose-400">*</span>
+                    পূর্ণ নাম (NID কার্ড অনুযায়ী) <span className="text-rose-400">*</span>
                   </label>
                   <div className="relative">
-                    <div className="absolute inset-y-0 left-0 flex items-center pl-4 pointer-events-none text-slate-400">
+                    <div className="absolute inset-y-0 left-0 flex items-center pl-3.5 pointer-events-none text-slate-400">
                       <Users className="h-4 w-4" />
                     </div>
                     <input
                       ref={nidNameInputRef}
                       type="text"
                       required
+                      maxLength={VALIDATION_RULES.NAME_MAX}
                       value={nidName}
                       onChange={(e) => {
                         setNidName(e.target.value);
                         setLocalError(null);
                       }}
-                      placeholder="Real NID Name (জাতীয় পরিচয়পত্র অনুযায়ী নাম)"
-                      className="w-full rounded-2xl border border-cyan-500/30 bg-[#030b22]/90 pl-11 pr-4 py-3 text-sm text-white placeholder-slate-400 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/30"
+                      placeholder="National ID অনুযায়ী পূর্ণ নাম"
+                      className="w-full rounded-2xl border border-cyan-500/30 bg-[#030b22]/90 pl-10 pr-3.5 py-2.5 text-sm text-white placeholder-slate-400 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/30"
                     />
                   </div>
                 </div>
 
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-cyan-200">
-                    NID নম্বর (১০-১৭ ডিজিট) <span className="text-rose-400">*</span>
-                  </label>
-                  <div className="relative">
-                    <div className="absolute inset-y-0 left-0 flex items-center pl-4 pointer-events-none text-slate-400">
-                      <CreditCard className="h-4 w-4" />
+                {authMode === 'signup' && (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-cyan-200">
+                          পিতার নাম <span className="text-rose-400">*</span>
+                        </label>
+                        <input
+                          ref={fatherNameInputRef}
+                          type="text"
+                          required
+                          maxLength={VALIDATION_RULES.NAME_MAX}
+                          value={fatherName}
+                          onChange={(e) => {
+                            setFatherName(e.target.value);
+                            setLocalError(null);
+                          }}
+                          placeholder="Father's Name"
+                          className="w-full rounded-2xl border border-cyan-500/30 bg-[#030b22]/90 px-3.5 py-2.5 text-sm text-white placeholder-slate-400 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/30"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-cyan-200">
+                          মাতার নাম <span className="text-rose-400">*</span>
+                        </label>
+                        <input
+                          ref={motherNameInputRef}
+                          type="text"
+                          required
+                          maxLength={VALIDATION_RULES.NAME_MAX}
+                          value={motherName}
+                          onChange={(e) => {
+                            setMotherName(e.target.value);
+                            setLocalError(null);
+                          }}
+                          placeholder="Mother's Name"
+                          className="w-full rounded-2xl border border-cyan-500/30 bg-[#030b22]/90 px-3.5 py-2.5 text-sm text-white placeholder-slate-400 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/30"
+                        />
+                      </div>
                     </div>
-                    <input
-                      ref={nidNumberInputRef}
-                      type="text"
-                      inputMode="numeric"
-                      required
-                      maxLength={17}
-                      value={nidNumber}
-                      onChange={(e) => {
-                        setNidNumber(normalizeDigits(e.target.value).replace(/[^\d]/g, ''));
-                        setLocalError(null);
-                      }}
-                      placeholder="NID Number (যেমন: 1995123456789)"
-                      className="w-full rounded-2xl border border-cyan-500/30 bg-[#030b22]/90 pl-11 pr-4 py-3 text-sm text-white placeholder-slate-400 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/30 font-mono"
-                    />
-                  </div>
-                </div>
+
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-cyan-200">
+                        জাতীয় পরিচয়পত্র (NID) নম্বর (১০–১৭ ডিজিট) <span className="text-rose-400">*</span>
+                      </label>
+                      <div className="relative">
+                        <div className="absolute inset-y-0 left-0 flex items-center pl-3.5 pointer-events-none text-slate-400">
+                          <CreditCard className="h-4 w-4" />
+                        </div>
+                        <input
+                          ref={nidNumberInputRef}
+                          type="text"
+                          inputMode="numeric"
+                          required
+                          maxLength={17}
+                          value={nidNumber}
+                          onChange={(e) => {
+                            setNidNumber(normalizeDigits(e.target.value).replace(/[^\d]/g, ''));
+                            setLocalError(null);
+                          }}
+                          placeholder="যেমন: 1995123456789"
+                          className="w-full rounded-2xl border border-cyan-500/30 bg-[#030b22]/90 pl-10 pr-3.5 py-2.5 text-sm text-white placeholder-slate-400 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/30 font-mono"
+                        />
+                      </div>
+                    </div>
+                  </>
+                )}
 
                 <div>
                   <label className="mb-1 block text-[11px] font-semibold text-cyan-200">
-                    মোবাইল নম্বর (পাসওয়ার্ড হিসেবে ব্যবহৃত হবে) <span className="text-rose-400">*</span>
+                    {authMode === 'login' ? 'নিবন্ধিত মোবাইল নম্বর' : 'মোবাইল নম্বর'}{' '}
+                    <span className="text-rose-400">*</span>
                   </label>
                   <div className="relative">
-                    <div className="absolute inset-y-0 left-0 flex items-center pl-4 pointer-events-none text-slate-400">
-                      <Phone className="h-4 w-4 text-cyan-300 mr-1.5" />
+                    <div className="absolute inset-y-0 left-0 flex items-center pl-3.5 pointer-events-none text-slate-400">
+                      <Phone className="h-4 w-4 text-cyan-300 mr-1" />
                       <span className="text-xs font-mono font-bold text-cyan-300">+88</span>
                     </div>
                     <input
@@ -599,9 +707,52 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
                         setLocalError(null);
                       }}
                       placeholder="01XXXXXXXXX"
-                      className="w-full rounded-2xl border border-cyan-500/30 bg-[#030b22]/90 pl-20 pr-4 py-3 text-sm text-white placeholder-slate-400 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/30 font-mono"
+                      className="w-full rounded-2xl border border-cyan-500/30 bg-[#030b22]/90 pl-19 pr-3.5 py-2.5 text-sm text-white placeholder-slate-400 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/30 font-mono"
                     />
                   </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-cyan-200">
+                    পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর) <span className="text-rose-400">*</span>
+                  </label>
+                  <div className="relative">
+                    <div className="absolute inset-y-0 left-0 flex items-center pl-3.5 pointer-events-none text-slate-400">
+                      <Lock className="h-4 w-4 text-emerald-300" />
+                    </div>
+                    <input
+                      ref={passwordInputRef}
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      maxLength={72}
+                      autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
+                      value={password}
+                      onChange={(e) => {
+                        setPassword(e.target.value);
+                        setLocalError(null);
+                      }}
+                      placeholder={
+                        authMode === 'signup'
+                          ? 'একটি নিরাপদ পাসওয়ার্ড সেট করুন'
+                          : 'আপনার নিবন্ধিত পাসওয়ার্ড লিখুন'
+                      }
+                      className="w-full rounded-2xl border border-cyan-500/30 bg-[#030b22]/90 pl-10 pr-10 py-2.5 text-sm text-white placeholder-slate-400 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/30"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
+                      className="absolute inset-y-0 right-0 flex items-center pr-3.5 text-slate-400 hover:text-cyan-200 cursor-pointer"
+                    >
+                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                  <p className="mt-1 text-[10px] text-slate-400">
+                    {authMode === 'signup'
+                      ? 'পাসওয়ার্ড সার্ভারে নিরাপদভাবে এনক্রিপ্ট করে সংরক্ষণ করা হয়।'
+                      : 'পূর্বের অ্যাকাউন্ট / অ্যাডমিন / সাব-অ্যাডমিনদের জন্য নিবন্ধিত মোবাইল নম্বরই ডিফল্ট পাসওয়ার্ড।'}
+                  </p>
                 </div>
 
                 <button
@@ -639,7 +790,7 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
                         />
                       </svg>
                       <span>
-                        {authMode === 'login' ? 'Login with Google' : 'Sign Up with Google'}
+                        {authMode === 'login' ? 'যাচাই করে Login করুন' : 'Sign Up with Google'}
                       </span>
                     </>
                   )}
