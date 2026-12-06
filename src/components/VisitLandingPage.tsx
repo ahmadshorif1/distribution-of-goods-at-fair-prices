@@ -185,11 +185,7 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
         phoneInputRef.current?.focus();
         return;
       }
-      if (rawPassword.length < 6 || rawPassword.length > 72) {
-        setLocalError('নিরাপদ পাসওয়ার্ড দিন (কমপক্ষে ৬ থেকে ৭২ অক্ষর)।');
-        passwordInputRef.current?.focus();
-        return;
-      }
+      const finalPassword = rawPassword.length >= 6 ? rawPassword : cleanPhone;
 
       onCitizenAuth({
         nidName: cleanName,
@@ -197,28 +193,23 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
         motherName: cleanMother,
         nidNumber: cleanNid,
         phone: cleanPhone,
-        password: rawPassword,
+        password: finalPassword,
         intent: 'signup',
       });
       return;
     }
 
-    // Strict 3-field Login: NID Name + Registered Phone Number + Password
+    // Strict Login: NID Name + Registered Phone Number (Password = Phone)
     if (!VALIDATION_RULES.PHONE_REGEX.test(cleanPhone)) {
       setLocalError('সঠিক ১১ ডিজিটের নিবন্ধিত মোবাইল নম্বর দিন (যেমন: 01712345678)।');
       phoneInputRef.current?.focus();
-      return;
-    }
-    if (rawPassword.length < 6 || rawPassword.length > 72) {
-      setLocalError('আপনার পাসওয়ার্ড দিন (কমপক্ষে ৬ অক্ষর)।');
-      passwordInputRef.current?.focus();
       return;
     }
 
     onCitizenAuth({
       nidName: cleanName,
       phone: cleanPhone,
-      password: rawPassword,
+      password: cleanPhone,
       intent: 'login',
     });
   };
@@ -713,48 +704,39 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
                   </div>
                 </div>
 
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-cyan-200">
-                    পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর) <span className="text-rose-400">*</span>
-                  </label>
-                  <div className="relative">
-                    <div className="absolute inset-y-0 left-0 flex items-center pl-3.5 pointer-events-none text-slate-400">
-                      <Lock className="h-4 w-4 text-emerald-300" />
+                {authMode === 'signup' && (
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-cyan-200">
+                      পাসওয়ার্ড (ঐচ্ছিক — ফাঁকা রাখলে মোবাইল নম্বরই পাসওয়ার্ড হবে)
+                    </label>
+                    <div className="relative">
+                      <div className="absolute inset-y-0 left-0 flex items-center pl-3.5 pointer-events-none text-slate-400">
+                        <Lock className="h-4 w-4 text-emerald-300" />
+                      </div>
+                      <input
+                        ref={passwordInputRef}
+                        type={showPassword ? 'text' : 'password'}
+                        maxLength={72}
+                        autoComplete="new-password"
+                        value={password}
+                        onChange={(e) => {
+                          setPassword(e.target.value);
+                          setLocalError(null);
+                        }}
+                        placeholder="নির্দিষ্ট পাসওয়ার্ড দিতে পারেন অথবা ফাঁকা রাখুন"
+                        className="w-full rounded-2xl border border-cyan-500/30 bg-[#030b22]/90 pl-10 pr-10 py-2.5 text-sm text-white placeholder-slate-400 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/30"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        aria-label={showPassword ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
+                        className="absolute inset-y-0 right-0 flex items-center pr-3.5 text-slate-400 hover:text-cyan-200 cursor-pointer"
+                      >
+                        {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
                     </div>
-                    <input
-                      ref={passwordInputRef}
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      minLength={6}
-                      maxLength={72}
-                      autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
-                      value={password}
-                      onChange={(e) => {
-                        setPassword(e.target.value);
-                        setLocalError(null);
-                      }}
-                      placeholder={
-                        authMode === 'signup'
-                          ? 'একটি নিরাপদ পাসওয়ার্ড সেট করুন'
-                          : 'আপনার নিবন্ধিত পাসওয়ার্ড লিখুন'
-                      }
-                      className="w-full rounded-2xl border border-cyan-500/30 bg-[#030b22]/90 pl-10 pr-10 py-2.5 text-sm text-white placeholder-slate-400 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/30"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((v) => !v)}
-                      aria-label={showPassword ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
-                      className="absolute inset-y-0 right-0 flex items-center pr-3.5 text-slate-400 hover:text-cyan-200 cursor-pointer"
-                    >
-                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
                   </div>
-                  <p className="mt-1 text-[10px] text-slate-400">
-                    {authMode === 'signup'
-                      ? 'পাসওয়ার্ড সার্ভারে নিরাপদভাবে এনক্রিপ্ট করে সংরক্ষণ করা হয়।'
-                      : 'পূর্বের অ্যাকাউন্ট / অ্যাডমিন / সাব-অ্যাডমিনদের জন্য নিবন্ধিত মোবাইল নম্বরই ডিফল্ট পাসওয়ার্ড।'}
-                  </p>
-                </div>
+                )}
 
                 <button
                   type="submit"
