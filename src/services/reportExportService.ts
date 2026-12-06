@@ -32,7 +32,7 @@ export function neutralizeFormulaCell(raw: string | number | boolean | null | un
   if (typeof raw === 'number') return Number.isFinite(raw) ? String(raw) : '';
   if (typeof raw === 'boolean') return raw ? 'YES' : 'NO';
   const s = String(raw);
-  if (/^[=+\-@\t\r]/.test(s)) {
+  if (/^\s*[=+\-@\t\r]/.test(s)) {
     return `'${s}`;
   }
   return s;
@@ -658,6 +658,7 @@ export function exportReportToPdf(report: ExportReportPayload): void {
 
   const iframe = document.createElement('iframe');
   iframe.setAttribute('aria-hidden', 'true');
+  iframe.setAttribute('sandbox', 'allow-modals allow-same-origin');
   iframe.style.position = 'fixed';
   iframe.style.right = '0';
   iframe.style.bottom = '0';

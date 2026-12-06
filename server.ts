@@ -112,22 +112,161 @@ interface OtpEntry {
 
 const otpStore = new Map<string, OtpEntry>();
 
+const BOOTSTRAPPED_ADMIN_EMAIL = 'ahmadshorif00001@gmail.com';
+const CONTROL_CHARS_REGEX = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+const FORBIDDEN_OBJ_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const ALLOWED_BEN_STATUS = new Set(['pending', 'approved', 'rejected', 'suspended']);
+const ALLOWED_COLLECTED_BY = new Set(['beneficiary', 'nominee']);
+const ALLOWED_EXPENSE_CATEGORY = new Set(['procurement', 'transport', 'salary', 'utility', 'other']);
+
+function stripControlChars(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(CONTROL_CHARS_REGEX, '').trim().slice(0, maxLen);
+}
+
+/**
+ * Recursively sanitizes JSON payloads against prototype pollution (__proto__, constructor, prototype),
+ * null-byte / control-char injection, operator-injection keys ($gt, $where, etc.), and deep-nesting DoS.
+ */
+function sanitizeIncomingPayload(
+  value: unknown,
+  depth = 0
+): { ok: true; value: unknown } | { ok: false; reason: string } {
+  if (depth > 12) {
+    return { ok: false, reason: 'অনুরোধের ডাটা কাঠামো অতিরিক্ত গভীর।' };
+  }
+  if (value === null || value === undefined) return { ok: true, value };
+  if (typeof value === 'string') {
+    return { ok: true, value: value.replace(/\u0000/g, '') };
+  }
+  if (typeof value === 'number') {
+    return { ok: true, value: Number.isFinite(value) ? value : 0 };
+  }
+  if (typeof value === 'boolean') return { ok: true, value };
+  if (Array.isArray(value)) {
+    const out: unknown[] = [];
+    for (let i = 0; i < value.length; i += 1) {
+      const child = sanitizeIncomingPayload(value[i], depth + 1);
+      if (!child.ok) return child;
+      out.push(child.value);
+    }
+    return { ok: true, value: out };
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = Object.create(null);
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (FORBIDDEN_OBJ_KEYS.has(k)) {
+        return { ok: false, reason: 'অননুমোদিত অবজেক্ট কী ব্লক করা হয়েছে।' };
+      }
+      if (k.startsWith('$') && /^\$[a-zA-Z0-9_]+$/.test(k)) {
+        return { ok: false, reason: 'সন্দেহজনক কোয়েরি অপারেটর ব্লক করা হয়েছে।' };
+      }
+      const child = sanitizeIncomingPayload(v, depth + 1);
+      if (!child.ok) return child;
+      out[k] = child.value;
+    }
+    return { ok: true, value: out };
+  }
+  return { ok: true, value: undefined };
+}
+
+function getClientIp(req: Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  const first = Array.isArray(fwd) ? fwd[0] : typeof fwd === 'string' ? fwd.split(',')[0] : '';
+  return (first || req.socket?.remoteAddress || 'unknown').trim().slice(0, 64);
+}
+
+function createSlidingWindowLimiter(maxRequests: number, windowMs: number) {
+  const hits = new Map<string, number[]>();
+  const timer = setInterval(() => {
+    const cutoff = Date.now() - windowMs;
+    for (const [key, list] of hits.entries()) {
+      const fresh = list.filter((ts) => ts > cutoff);
+      if (fresh.length === 0) hits.delete(key);
+      else hits.set(key, fresh);
+    }
+  }, Math.max(30_000, windowMs));
+  timer.unref?.();
+
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const now = Date.now();
+    const ip = getClientIp(req);
+    const cutoff = now - windowMs;
+    const prev = (hits.get(ip) || []).filter((ts) => ts > cutoff);
+    if (prev.length >= maxRequests) {
+      res.setHeader('Retry-After', String(Math.ceil(windowMs / 1000)));
+      res.status(429).json({
+        ok: false,
+        error: 'অতিরিক্ত অনুরোধ পাঠানো হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।',
+      });
+      return;
+    }
+    prev.push(now);
+    hits.set(ip, prev);
+    next();
+  };
+}
+
+function resolvePublicOrigin(req: Request): string {
+  const envUrl = (process.env.APP_URL || '').trim();
+  if (envUrl && envUrl !== 'MY_APP_URL') {
+    try {
+      const parsed = new URL(envUrl);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.origin;
+      }
+    } catch {
+      // ignore invalid APP_URL
+    }
+  }
+  const rawProto = req.headers['x-forwarded-proto'];
+  const proto = (Array.isArray(rawProto) ? rawProto[0] : rawProto || req.protocol || 'https')
+    .split(',')[0]
+    .trim();
+  const safeProto = proto === 'http' ? 'http' : 'https';
+  const rawHost = req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000';
+  const host = (Array.isArray(rawHost) ? rawHost[0] : rawHost).split(',')[0].trim();
+  if (/^[a-zA-Z0-9._-]+(?::\d{1,5})?$/.test(host)) {
+    return `${safeProto}://${host}`;
+  }
+  return 'http://localhost:3000';
+}
+
 function isSafeExternalWebhookUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    if (parsed.username || parsed.password) {
       return false;
     }
-    const host = parsed.hostname.toLowerCase();
+    if (IS_PROD ? parsed.protocol !== 'https:' : parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return false;
+    }
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
     if (
+      !host ||
       host === 'localhost' ||
       host === '127.0.0.1' ||
       host === '::1' ||
       host === '0.0.0.0' ||
+      host === 'metadata.google.internal' ||
+      host === 'metadata' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host.endsWith('.localhost') ||
       host.startsWith('10.') ||
+      host.startsWith('127.') ||
       host.startsWith('192.168.') ||
       host.startsWith('169.254.') ||
-      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+      host.startsWith('100.64.') ||
+      host.startsWith('fe80:') ||
+      host.startsWith('fc00:') ||
+      host.startsWith('fd') ||
+      host.startsWith('::ffff:127.') ||
+      host.startsWith('::ffff:10.') ||
+      host.startsWith('::ffff:192.168.') ||
+      host.startsWith('::ffff:169.254.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+      /^(?:\d+|0x[0-9a-f]+)$/i.test(host)
     ) {
       return false;
     }
@@ -230,11 +369,175 @@ async function dispatchSmsViaGateway(
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
   const httpServer = http.createServer(app);
-  app.use(express.json({ limit: '1mb' }));
-  app.use((_req: Request, res: Response, next: NextFunction) => {
-    res.setHeader('Permissions-Policy', 'camera=(self)');
+  app.use(express.json({ limit: '1mb', strict: true }));
+
+  // Handle malformed JSON cleanly without leaking stack traces
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.parse.failed') {
+      res.status(400).json({ ok: false, error: 'অবৈধ JSON অনুরোধ।' });
+      return;
+    }
+    if (err && typeof err === 'object' && 'status' in err && (err as { status?: number }).status === 413) {
+      res.status(413).json({ ok: false, error: 'অনুরোধের আকার অনুমোদিত সীমার চেয়ে বড়।' });
+      return;
+    }
+    next(err);
+  });
+
+  // Defensive security headers (preserves AI Studio iframe embedding, Firebase Auth popups, camera & mic)
+  const cspPolicy = [
+    "default-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "script-src 'self' 'unsafe-inline' https://apis.google.com https://accounts.google.com https://www.gstatic.com https://*.firebaseapp.com",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' data: https://fonts.gstatic.com",
+    "img-src 'self' data: blob: https://*.googleusercontent.com https://*.googleapis.com https://www.gstatic.com",
+    "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.supabase.co https://fcmregistrations.googleapis.com https://firebaseinstallations.googleapis.com",
+    "frame-src 'self' https://accounts.google.com https://tcb-bd.firebaseapp.com https://*.firebaseapp.com",
+    "worker-src 'self' blob:",
+    "media-src 'self' blob: mediastream:",
+  ].join('; ');
+
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    res.setHeader(
+      'Permissions-Policy',
+      'camera=(self), microphone=(self), geolocation=(), payment=(), usb=()'
+    );
+    if (IS_PROD || req.headers['x-forwarded-proto'] === 'https') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    if (IS_PROD) {
+      res.setHeader('Content-Security-Policy', cspPolicy);
+    }
     next();
+  });
+
+  // Rate limiting & injection/prototype-pollution/origin guard for all /api/* routes
+  const apiGeneralLimiter = createSlidingWindowLimiter(120, 60_000);
+  const apiSensitiveLimiter = createSlidingWindowLimiter(25, 60_000);
+
+  app.use('/api', apiGeneralLimiter, (req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Pragma', 'no-cache');
+
+    // Enforce same-origin on state-changing browser requests when Origin header is present
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase())) {
+      const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+      if (originHeader) {
+        try {
+          const originHost = new URL(originHeader).host.toLowerCase();
+          const rawHost = req.headers['x-forwarded-host'] || req.headers.host || '';
+          const reqHost = (Array.isArray(rawHost) ? rawHost[0] : rawHost)
+            .split(',')[0]
+            .trim()
+            .toLowerCase();
+          const envAppHost = (() => {
+            const raw = (process.env.APP_URL || '').trim();
+            if (!raw || raw === 'MY_APP_URL') return '';
+            try {
+              return new URL(raw).host.toLowerCase();
+            } catch {
+              return '';
+            }
+          })();
+          if (originHost && reqHost && originHost !== reqHost && originHost !== envAppHost) {
+            res.status(403).json({ ok: false, error: 'অননুমোদিত ক্রস-অরিজিন অনুরোধ ব্লক করা হয়েছে।' });
+            return;
+          }
+        } catch {
+          res.status(403).json({ ok: false, error: 'অবৈধ Origin হেডার।' });
+          return;
+        }
+      }
+    }
+
+    if (req.body && typeof req.body === 'object') {
+      const cleaned = sanitizeIncomingPayload(req.body);
+      if (!cleaned.ok) {
+        res.status(400).json({ ok: false, error: cleaned.reason });
+        return;
+      }
+      req.body = cleaned.value;
+    }
+    if (req.query && typeof req.query === 'object') {
+      const cleanedQuery = sanitizeIncomingPayload(req.query);
+      if (!cleanedQuery.ok) {
+        res.status(400).json({ ok: false, error: cleanedQuery.reason });
+        return;
+      }
+    }
+    next();
+  });
+
+  // Role verification helpers (server-authoritative against Firestore via caller's verified Firebase token)
+  const verifyCallerIsAdmin = async (req: AuthenticatedRequest): Promise<boolean> => {
+    const email = (req.authUser?.email || '').toLowerCase();
+    const token = req.authToken || '';
+    if (!email || !req.authUser?.emailVerified) return false;
+    if (email === BOOTSTRAPPED_ADMIN_EMAIL) return true;
+    const adminDoc = await fetchFirestoreDoc(`admins/${email}`, token);
+    return adminDoc.status === 200 && Boolean(adminDoc.data);
+  };
+
+  const verifyCallerIsStaff = async (req: AuthenticatedRequest): Promise<boolean> => {
+    if (await verifyCallerIsAdmin(req)) return true;
+    const email = (req.authUser?.email || '').toLowerCase();
+    const token = req.authToken || '';
+    if (!email || !req.authUser?.emailVerified) return false;
+    const subDoc = await fetchFirestoreDoc(`subAdmins/${email}`, token);
+    return (
+      subDoc.status === 200 &&
+      Boolean(subDoc.data) &&
+      subDoc.data?.isSuspended !== true
+    );
+  };
+
+  // Dynamic SEO endpoints (always reflect live APP_URL or active Host for Google Search Console)
+  app.get('/robots.txt', (req: Request, res: Response) => {
+    const origin = resolvePublicOrigin(req);
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(
+      [
+        'User-agent: *',
+        'Allow: /',
+        'Disallow: /api/',
+        'Disallow: /__/auth/',
+        '',
+        `Sitemap: ${origin}/sitemap.xml`,
+        '',
+      ].join('\n')
+    );
+  });
+
+  app.get('/sitemap.xml', (req: Request, res: Response) => {
+    const origin = resolvePublicOrigin(req);
+    const today = new Date().toISOString().split('T')[0];
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(
+      [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+        '  <url>',
+        `    <loc>${origin}/</loc>`,
+        `    <lastmod>${today}</lastmod>`,
+        '    <changefreq>weekly</changefreq>',
+        '    <priority>1.0</priority>',
+        '  </url>',
+        '</urlset>',
+        '',
+      ].join('\n')
+    );
   });
 
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -244,7 +547,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/auth/hash-password', requireFirebaseAuth, (req: AuthenticatedRequest, res: Response) => {
+  app.post('/api/auth/hash-password', apiSensitiveLimiter, requireFirebaseAuth, (req: AuthenticatedRequest, res: Response) => {
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     if (password.length < 6 || password.length > 72) {
       res.status(400).json({
@@ -258,16 +561,25 @@ async function startServer() {
     res.json({ ok: true, passwordHash: `scrypt$${salt}$${derived}` });
   });
 
-  app.post('/api/auth/verify-password', requireFirebaseAuth, (req: AuthenticatedRequest, res: Response) => {
+  app.post('/api/auth/verify-password', apiSensitiveLimiter, requireFirebaseAuth, (req: AuthenticatedRequest, res: Response) => {
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const passwordHash = typeof req.body?.passwordHash === 'string' ? req.body.passwordHash : '';
+    if (!password || password.length > 128 || !passwordHash || passwordHash.length > 300) {
+      res.json({ ok: true, valid: false });
+      return;
+    }
     const parts = passwordHash.split('$');
-    if (!password || parts.length !== 3 || parts[0] !== 'scrypt') {
+    if (parts.length !== 3 || parts[0] !== 'scrypt') {
       res.json({ ok: true, valid: false });
       return;
     }
     const [, salt, expectedHex] = parts;
-    if (!salt || !expectedHex || !/^[a-f0-9]+$/i.test(salt) || !/^[a-f0-9]+$/i.test(expectedHex)) {
+    if (
+      salt.length !== 32 ||
+      expectedHex.length !== 128 ||
+      !/^[a-f0-9]+$/i.test(salt) ||
+      !/^[a-f0-9]+$/i.test(expectedHex)
+    ) {
       res.json({ ok: true, valid: false });
       return;
     }
@@ -282,7 +594,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/otp/send', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
+  app.post('/api/otp/send', apiSensitiveLimiter, requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
     const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
     if (!PHONE_REGEX.test(phone)) {
       res.status(400).json({ ok: false, error: 'সঠিক ১১ ডিজিটের বাংলাদেশি মোবাইল নম্বর দিন।' });
@@ -329,7 +641,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/otp/verify', requireFirebaseAuth, (req: AuthenticatedRequest, res: Response) => {
+  app.post('/api/otp/verify', apiSensitiveLimiter, requireFirebaseAuth, (req: AuthenticatedRequest, res: Response) => {
     const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
     const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
     if (!PHONE_REGEX.test(phone) || !OTP_REGEX.test(code)) {
@@ -367,13 +679,14 @@ async function startServer() {
     res.json({ ok: true, verified: true, phone });
   });
 
-  app.post('/api/sms/send', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
-    if (!req.authUser?.emailVerified) {
-      res.status(403).json({ ok: false, error: 'ভেরিফাইড অ্যাকাউন্ট প্রয়োজন।' });
+  app.post('/api/sms/send', apiSensitiveLimiter, requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const allowedStaff = await verifyCallerIsStaff(req);
+    if (!allowedStaff) {
+      res.status(403).json({ ok: false, error: 'শুধুমাত্র অনুমোদিত অ্যাডমিন বা সাব-অ্যাডমিন SMS পাঠাতে পারবেন।' });
       return;
     }
     const rawRecipients = Array.isArray(req.body?.recipients) ? req.body.recipients : [];
-    const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    const message = stripControlChars(req.body?.message, 500);
 
     if (!message || message.length > 500) {
       res.status(400).json({ ok: false, error: 'SMS বার্তা ১ থেকে ৫০০ অক্ষরের মধ্যে হতে হবে।' });
@@ -824,8 +1137,13 @@ async function startServer() {
     return Array.from(map.values());
   };
 
-  app.get('/api/supabase/status', async (_req: Request, res: Response) => {
+  app.get('/api/supabase/status', apiSensitiveLimiter, requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
     try {
+      const allowed = await verifyCallerIsAdmin(req);
+      if (!allowed) {
+        res.status(403).json({ ok: false, error: 'শুধুমাত্র অনুমোদিত অ্যাডমিন ডাটাবেস স্ট্যাটাস দেখতে পারবেন।' });
+        return;
+      }
       const sbKey = SUPABASE_SECRET_KEY || SUPABASE_PUBLISHABLE_KEY;
       if (!SUPABASE_URL || !sbKey) {
         res.json({ ok: false, configured: false, message: 'Supabase URL বা কী কনফিগার করা হয়নি।' });
@@ -855,10 +1173,9 @@ async function startServer() {
             res.json({
               ok: false,
               configured: true,
-              url: SUPABASE_URL,
               tablesExist: false,
               hasSecretKey: Boolean(SUPABASE_SECRET_KEY),
-              message: `সুপাবেজ টেবিল যাচাইয়ে ত্রুটি (${table}): ${result.error.message}`,
+              message: `সুপাবেজ টেবিল যাচাইয়ে ত্রুটি (${table})। অনুগ্রহ করে RLS পলিসি ও কনফিগারেশন যাচাই করুন।`,
             });
             return;
           }
@@ -874,7 +1191,6 @@ async function startServer() {
       res.json({
         ok: true,
         configured: true,
-        url: SUPABASE_URL,
         tablesExist,
         missingTables,
         counts,
@@ -885,14 +1201,15 @@ async function startServer() {
             ? 'সুপাবেজ সংযোগ ও ৪টি টেবিলই সফলভাবে তৈরি আছে! এখন ডাটা পাঠাতে "ফায়ারবেজ ➔ সুপাবেজে ডাটা সিঙ্ক করুন" বাটনে ক্লিক করুন।'
             : `সুপাবেজ সংযোগ ও ডাটাবেস টেবিল সম্পূর্ণ সক্রিয়। (গ্রাহক: ${counts.beneficiaries}, বিতরণ: ${counts.distributions}, খরচ: ${counts.expenses}, পণ্য: ${counts.products})`,
       });
-    } catch (err) {
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'সুপাবেজ স্ট্যাটাস ত্রুটি' });
+    } catch {
+      res.status(500).json({ ok: false, error: 'সুপাবেজ স্ট্যাটাস যাচাই করতে সার্ভার ত্রুটি হয়েছে।' });
     }
   });
 
-  app.post('/api/supabase/sync', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
-    if (!req.authUser?.emailVerified) {
-      res.status(403).json({ ok: false, error: 'ভেরিফাইড অ্যাকাউন্ট প্রয়োজন।' });
+  app.post('/api/supabase/sync', apiSensitiveLimiter, requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const allowed = await verifyCallerIsAdmin(req);
+    if (!allowed) {
+      res.status(403).json({ ok: false, error: 'শুধুমাত্র অনুমোদিত অ্যাডমিন ডাটা সিঙ্ক করতে পারবেন।' });
       return;
     }
 
@@ -932,19 +1249,25 @@ async function startServer() {
 
       if (Array.isArray(beneficiaries) && beneficiaries.length > 0) {
         const payload = dedupeRows(
-          beneficiaries.slice(0, MAX_SYNC_ROWS).map((b: Record<string, unknown>) => ({
-            nid_number: String(b.nidNumber || '').trim().slice(0, 20),
-            card_number: String(b.cardNumber || '').trim().slice(0, 32),
-            name: String(b.name || '').trim().slice(0, 100),
-            father_name: b.fatherName ? String(b.fatherName).trim().slice(0, 100) : null,
-            mother_name: b.motherName ? String(b.motherName).trim().slice(0, 100) : null,
-            phone: String(b.phone || '').trim().slice(0, 15),
-            ward: String(b.ward || '').trim().slice(0, 80),
-            center: String(b.center || '').trim().slice(0, 120),
-            nominee_name: b.nomineeName ? String(b.nomineeName).trim().slice(0, 100) : null,
-            nominee_nid: b.nomineeNid ? String(b.nomineeNid).trim().slice(0, 20) : null,
-            status: String(b.status || 'approved').trim().slice(0, 20),
-          })),
+          beneficiaries
+            .slice(0, MAX_SYNC_ROWS)
+            .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object'))
+            .map((b) => {
+              const rawStatus = stripControlChars(b.status, 20).toLowerCase();
+              return {
+                nid_number: stripControlChars(b.nidNumber, 20),
+                card_number: stripControlChars(b.cardNumber, 32),
+                name: stripControlChars(b.name, 100),
+                father_name: b.fatherName ? stripControlChars(b.fatherName, 100) || null : null,
+                mother_name: b.motherName ? stripControlChars(b.motherName, 100) || null : null,
+                phone: stripControlChars(b.phone, 15),
+                ward: stripControlChars(b.ward, 80),
+                center: stripControlChars(b.center, 120),
+                nominee_name: b.nomineeName ? stripControlChars(b.nomineeName, 100) || null : null,
+                nominee_nid: b.nomineeNid ? stripControlChars(b.nomineeNid, 20) || null : null,
+                status: ALLOWED_BEN_STATUS.has(rawStatus) ? rawStatus : 'approved',
+              };
+            }),
           'nid_number'
         );
         if (payload.length > 0) {
@@ -959,20 +1282,28 @@ async function startServer() {
       }
 
       if (Array.isArray(distributions) && distributions.length > 0) {
+        const fallbackDate = new Date().toISOString().split('T')[0];
         const payload = dedupeRows(
-          distributions.slice(0, MAX_SYNC_ROWS).map((d: Record<string, unknown>) => ({
-            id: String(d.id || '').trim().slice(0, 150),
-            schedule_id: String(d.scheduleId || '').trim().slice(0, 128),
-            schedule_title: String(d.scheduleTitle || '').trim().slice(0, 120),
-            distribution_date: String(d.distributionDate || new Date().toISOString().split('T')[0]).slice(0, 10),
-            nid_number: String(d.nidNumber || '').trim().slice(0, 20) || null,
-            beneficiary_name: String(d.beneficiaryName || '').trim().slice(0, 100),
-            card_number: String(d.cardNumber || '').trim().slice(0, 32),
-            total_price: Number.isFinite(Number(d.totalPrice)) ? Number(d.totalPrice) : 0,
-            collected_by: String(d.collectedBy || 'beneficiary').trim().slice(0, 20),
-            collector_name: String(d.collectorName || '').trim().slice(0, 100),
-            confirmed_by_email: String(d.confirmedByEmail || '').trim().slice(0, 160),
-          })),
+          distributions
+            .slice(0, MAX_SYNC_ROWS)
+            .filter((d): d is Record<string, unknown> => Boolean(d && typeof d === 'object'))
+            .map((d) => {
+              const dateVal = stripControlChars(d.distributionDate, 10);
+              const collected = stripControlChars(d.collectedBy, 20).toLowerCase();
+              return {
+                id: stripControlChars(d.id, 150),
+                schedule_id: stripControlChars(d.scheduleId, 128),
+                schedule_title: stripControlChars(d.scheduleTitle, 120),
+                distribution_date: DATE_REGEX.test(dateVal) ? dateVal : fallbackDate,
+                nid_number: stripControlChars(d.nidNumber, 20) || null,
+                beneficiary_name: stripControlChars(d.beneficiaryName, 100),
+                card_number: stripControlChars(d.cardNumber, 32),
+                total_price: Number.isFinite(Number(d.totalPrice)) ? Math.max(0, Number(d.totalPrice)) : 0,
+                collected_by: ALLOWED_COLLECTED_BY.has(collected) ? collected : 'beneficiary',
+                collector_name: stripControlChars(d.collectorName, 100),
+                confirmed_by_email: stripControlChars(d.confirmedByEmail, 160),
+              };
+            }),
           'id'
         );
         if (payload.length > 0) {
@@ -998,16 +1329,24 @@ async function startServer() {
       }
 
       if (Array.isArray(expenses) && expenses.length > 0) {
+        const fallbackDate = new Date().toISOString().split('T')[0];
         const payload = dedupeRows(
-          expenses.slice(0, MAX_SYNC_ROWS).map((e: Record<string, unknown>) => ({
-            id: String(e.id || '').trim().slice(0, 128),
-            title: String(e.title || '').trim().slice(0, 120),
-            amount: Number.isFinite(Number(e.amount)) ? Number(e.amount) : 0,
-            category: String(e.category || 'procurement').trim().slice(0, 30),
-            expense_date: String(e.expenseDate || new Date().toISOString().split('T')[0]).slice(0, 10),
-            note: String(e.note || '').slice(0, 1000),
-            created_by: String(e.createdBy || '').trim().slice(0, 160),
-          })),
+          expenses
+            .slice(0, MAX_SYNC_ROWS)
+            .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object'))
+            .map((e) => {
+              const dateVal = stripControlChars(e.expenseDate, 10);
+              const cat = stripControlChars(e.category, 30).toLowerCase();
+              return {
+                id: stripControlChars(e.id, 128),
+                title: stripControlChars(e.title, 120),
+                amount: Number.isFinite(Number(e.amount)) ? Math.max(0, Number(e.amount)) : 0,
+                category: ALLOWED_EXPENSE_CATEGORY.has(cat) ? cat : 'procurement',
+                expense_date: DATE_REGEX.test(dateVal) ? dateVal : fallbackDate,
+                note: stripControlChars(e.note, 1000),
+                created_by: stripControlChars(e.createdBy, 160),
+              };
+            }),
           'id'
         );
         if (payload.length > 0) {
@@ -1022,17 +1361,29 @@ async function startServer() {
 
       if (Array.isArray(products) && products.length > 0) {
         const payload = dedupeRows(
-          products.slice(0, MAX_SYNC_ROWS).map((p: Record<string, unknown>) => ({
-            id: String(p.id || '').trim().slice(0, 128),
-            name: String(p.name || '').trim().slice(0, 100),
-            unit: String(p.unit || 'কেজি').trim().slice(0, 40),
-            fair_price: Number.isFinite(Number(p.fairPrice)) ? Number(p.fairPrice) : 0,
-            market_price: p.marketPrice && Number.isFinite(Number(p.marketPrice)) ? Number(p.marketPrice) : null,
-            stock_quantity: Number.isFinite(Number(p.stockQuantity)) ? Number(p.stockQuantity) : 0,
-            allocated_quantity: Number.isFinite(Number(p.allocatedQuantity)) ? Number(p.allocatedQuantity) : 0,
-            distributed_quantity: Number.isFinite(Number(p.distributedQuantity)) ? Number(p.distributedQuantity) : 0,
-            is_active: Boolean(p.isActive),
-          })),
+          products
+            .slice(0, MAX_SYNC_ROWS)
+            .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+            .map((p) => ({
+              id: stripControlChars(p.id, 128),
+              name: stripControlChars(p.name, 100),
+              unit: stripControlChars(p.unit, 40) || 'কেজি',
+              fair_price: Number.isFinite(Number(p.fairPrice)) ? Math.max(0, Number(p.fairPrice)) : 0,
+              market_price:
+                p.marketPrice && Number.isFinite(Number(p.marketPrice))
+                  ? Math.max(0, Number(p.marketPrice))
+                  : null,
+              stock_quantity: Number.isFinite(Number(p.stockQuantity))
+                ? Math.max(0, Number(p.stockQuantity))
+                : 0,
+              allocated_quantity: Number.isFinite(Number(p.allocatedQuantity))
+                ? Math.max(0, Number(p.allocatedQuantity))
+                : 0,
+              distributed_quantity: Number.isFinite(Number(p.distributedQuantity))
+                ? Math.max(0, Number(p.distributedQuantity))
+                : 0,
+              is_active: Boolean(p.isActive),
+            })),
           'id'
         );
         if (payload.length > 0) {
@@ -1059,20 +1410,12 @@ async function startServer() {
       console.error('Supabase sync error:', err);
       res.status(500).json({
         ok: false,
-        error: err instanceof Error ? err.message : 'সুপাবেজ ডাটা সিঙ্ক ব্যর্থ হয়েছে।',
+        error: 'সুপাবেজ ডাটা সিঙ্ক ব্যর্থ হয়েছে। অনুগ্রহ করে পরে আবার চেষ্টা করুন।',
       });
     }
   });
 
   // Feature 09: Server-side Admin backup policy & integrity checksum endpoint
-  const verifyCallerIsAdmin = async (req: AuthenticatedRequest): Promise<boolean> => {
-    const email = (req.authUser?.email || '').toLowerCase();
-    const token = req.authToken || '';
-    if (!email || !req.authUser?.emailVerified) return false;
-    if (email === 'ahmadshorif00001@gmail.com') return true;
-    const adminDoc = await fetchFirestoreDoc(`admins/${email}`, token);
-    return adminDoc.status === 200 && Boolean(adminDoc.data);
-  };
 
   app.get('/api/admin/backup/policy', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
     try {
@@ -1131,12 +1474,19 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(import.meta.dirname, 'dist');
+    const distIndexPath = path.join(distDir, 'index.html');
+    const rawDistIndexHtml = fs.existsSync(distIndexPath)
+      ? fs.readFileSync(distIndexPath, 'utf-8')
+      : '';
+
     app.use(
       express.static(distDir, {
+        index: false,
         setHeaders: (res, filePath) => {
           if (
             filePath.endsWith('index.html') ||
             filePath.endsWith('sw.js') ||
+            filePath.endsWith('firebase-messaging-sw.js') ||
             filePath.endsWith('manifest.webmanifest')
           ) {
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
@@ -1150,7 +1500,20 @@ async function startServer() {
         return;
       }
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-      res.sendFile(path.join(distDir, 'index.html'));
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      if (rawDistIndexHtml) {
+        const origin = resolvePublicOrigin(req);
+        const safePath = req.path.replace(/["'<>\\]/g, '') || '/';
+        const canonical = `${origin}${safePath === '/' ? '/' : safePath}`;
+        const hydrated = rawDistIndexHtml
+          .replace(/<link rel="canonical" href="[^"]*"\s*\/?>/, `<link rel="canonical" href="${canonical}" />`)
+          .replace(/<meta property="og:url" content="[^"]*"\s*\/?>/, `<meta property="og:url" content="${canonical}" />`)
+          .replace(/content="\/pwa-512x512\.png"/g, `content="${origin}/pwa-512x512.png"`)
+          .replace(/"\/pwa-512x512\.png"/g, `"${origin}/pwa-512x512.png"`);
+        res.send(hydrated);
+        return;
+      }
+      res.sendFile(distIndexPath);
     });
   }
 

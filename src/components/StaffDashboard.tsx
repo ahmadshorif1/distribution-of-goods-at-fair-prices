@@ -125,6 +125,8 @@ import {
 import { useLanguage } from '../i18n/LanguageContext';
 import { ReportExportCenterPanel } from './ReportExportCenterPanel';
 import { FraudDetectionPanel } from './FraudDetectionPanel';
+import { FloatingVoiceAgent } from './FloatingVoiceAgent';
+import { executeVoiceMutationAction } from '../services/voiceAgentExecutor';
 import type {
   BackupHistoryEntry,
   BeneficiaryLimitConfig,
@@ -137,6 +139,11 @@ import {
   requestPushPermission,
   sendSmsAndLog,
 } from '../services/gateway';
+import {
+  getCachedFcmToken,
+  getVapidKeySummary,
+  registerFcmPushToken,
+} from '../services/fcmPushService';
 import {
   isSupabaseConfigured,
   testSupabaseConnection,
@@ -372,7 +379,8 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   const refreshSupabaseStatus = async (notify = false) => {
     setSupabaseTesting(true);
     try {
-      const res = await testSupabaseConnection();
+      const idToken = await auth.currentUser?.getIdToken();
+      const res = await testSupabaseConnection(idToken);
       setSupabaseStatusMsg(res.message);
       setSupabaseTablesExist(Boolean(res.tablesExist));
       if (res.counts) {
@@ -419,7 +427,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         setSupabaseStatusTone('success');
         setSupabaseTablesExist(true);
         showSuccess(res.message);
-        const latest = await testSupabaseConnection();
+        const latest = await testSupabaseConnection(idToken);
         if (latest.counts) {
           setSupabaseCounts(latest.counts);
         }
@@ -577,6 +585,11 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     Boolean(settings.adminOnlyFinalApproval)
   );
   const [pushPerm, setPushPerm] = useState(() => getPushPermission());
+  const [fcmToken, setFcmToken] = useState<string | null>(() => getCachedFcmToken(staffEmail));
+  const [fcmBusy, setFcmBusy] = useState(false);
+  const [fcmNote, setFcmNote] = useState<string | null>(null);
+  const [fcmCopied, setFcmCopied] = useState(false);
+  const vapidSummary = useMemo(() => getVapidKeySummary(), []);
   const [settingsSaving, setSettingsSaving] = useState(false);
 
   useEffect(() => {
@@ -2645,6 +2658,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           <nav className="space-y-0.5 px-2 py-1 text-[11px]">
             <button
               type="button"
+              data-agent-tab="overview"
               onClick={() => navigateTo('overview')}
               className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-semibold transition-all cursor-pointer ${
                 activeTab === 'overview'
@@ -2662,6 +2676,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               </p>
               <button
                 type="button"
+                data-agent-tab="requests"
                 onClick={() => navigateTo('requests', 'pending')}
                 className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1 font-medium transition-colors cursor-pointer ${
                   activeTab === 'requests'
@@ -2681,6 +2696,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               </button>
               <button
                 type="button"
+                data-agent-tab="beneficiaries"
                 onClick={() => navigateTo('beneficiaries', 'all')}
                 className={`mt-0.5 flex w-full items-center gap-2 rounded-lg px-2.5 py-1 font-medium transition-colors cursor-pointer ${
                   activeTab === 'beneficiaries'
@@ -2693,6 +2709,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               </button>
               <button
                 type="button"
+                data-agent-tab="scanner"
                 onClick={() => navigateTo('scanner')}
                 className={`mt-0.5 flex w-full items-center gap-2 rounded-lg px-2.5 py-1 font-medium transition-colors cursor-pointer ${
                   activeTab === 'scanner'
@@ -2711,6 +2728,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               </p>
               <button
                 type="button"
+                data-agent-tab="products"
                 onClick={() => navigateTo('products')}
                 className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1 font-medium transition-colors cursor-pointer ${
                   activeTab === 'products'
@@ -2723,6 +2741,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               </button>
               <button
                 type="button"
+                data-agent-tab="schedules"
                 onClick={() => navigateTo('schedules')}
                 className={`mt-0.5 flex w-full items-center gap-2 rounded-lg px-2.5 py-1 font-medium transition-colors cursor-pointer ${
                   activeTab === 'schedules'
@@ -2741,6 +2760,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               </p>
               <button
                 type="button"
+                data-agent-tab="notifications"
                 onClick={() => navigateTo('notifications')}
                 className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1 font-medium transition-colors cursor-pointer ${
                   activeTab === 'notifications'
@@ -2760,6 +2780,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               </button>
               <button
                 type="button"
+                data-agent-tab="reports"
                 onClick={() => navigateTo('reports')}
                 className={`mt-0.5 flex w-full items-center gap-2 rounded-lg px-2.5 py-1 font-medium transition-colors cursor-pointer ${
                   activeTab === 'reports'
@@ -2773,6 +2794,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               {isAdmin && (
                 <button
                   type="button"
+                  data-agent-tab="financials"
                   onClick={() => navigateTo('financials')}
                   className={`mt-0.5 flex w-full items-center gap-2 rounded-lg px-2.5 py-1 font-medium transition-colors cursor-pointer ${
                     activeTab === 'financials'
@@ -2787,6 +2809,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               {isAdmin && (
                 <button
                   type="button"
+                  data-agent-tab="settings"
                   onClick={() => navigateTo('settings')}
                   className={`mt-0.5 flex w-full items-center gap-2 rounded-lg px-2.5 py-1 font-medium transition-colors cursor-pointer ${
                     activeTab === 'settings'
@@ -2898,6 +2921,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             <div className="flex items-center gap-2 flex-1 min-w-0">
               <button
                 type="button"
+                data-agent-menu="true"
                 onClick={() => setSidebarOpen(true)}
                 className="flex h-8 w-8 items-center justify-center rounded-lg border border-sky-400/30 bg-[#0D1E45] text-slate-200 hover:bg-sky-900/50 md:hidden shrink-0 cursor-pointer"
                 aria-label="মেনু খুলুন"
@@ -3179,7 +3203,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           {activeTab === 'overview' && (
             <div className="flex flex-col gap-2 md:flex-1 md:min-h-0 md:grid md:grid-rows-[auto_auto_minmax(0,0.96fr)_minmax(0,1.04fr)] md:gap-2">
               {/* Row 1: Luminous Multi-Stop Aurora Welcome Hero Banner */}
-              <div className="hero-aurora-banner relative overflow-hidden rounded-2xl px-4 py-1.5 md:px-5 md:py-1.5">
+              <div className="hero-aurora-banner relative overflow-hidden rounded-2xl px-4 py-2 md:px-5 md:py-1.5">
                 <div className="relative z-10 flex flex-col justify-between gap-2 md:flex-row md:items-center">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="hidden sm:flex h-12 w-16 items-center justify-center rounded-xl border border-cyan-300/60 bg-white p-1 shadow-[0_0_22px_rgba(34,211,238,0.5)] shrink-0">
@@ -3219,12 +3243,19 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     </div>
                   </div>
 
-                  {/* 3D Holographic Globe + Slogan */}
-                  <div className="flex items-center justify-between gap-3 md:justify-end shrink-0">
+                  {/* Desktop Dedicated AI Bot Dock Slot (center-right open hero area) */}
+                  <div
+                    data-voice-agent-slot="true"
+                    data-voice-slot-variant="desktop"
+                    className="hidden lg:flex items-center justify-center shrink-0 mx-1 xl:mx-2"
+                  />
+
+                  {/* 3D Holographic Globe + Slogan (+ Mobile Dedicated AI Bot Dock Slot) */}
+                  <div className="flex items-center justify-between gap-2 md:justify-end shrink-0">
                     <div className="hidden md:block">
-                      <Hero3DGlobeIllustration className="h-[66px] w-36 xl:h-[74px] xl:w-44" />
+                      <Hero3DGlobeIllustration className="h-[66px] w-28 xl:h-[74px] xl:w-40" />
                     </div>
-                    <div className="text-left md:text-right leading-tight">
+                    <div className="text-left md:text-right leading-tight min-w-0">
                       <p className="text-xs font-bold text-white md:text-sm drop-shadow">
                         ন্যায্য মূল্যে পণ্য বিতরণ
                       </p>
@@ -3232,6 +3263,11 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                         সবার জন্য, সবার পাশে
                       </p>
                     </div>
+                    <div
+                      data-voice-agent-slot="true"
+                      data-voice-slot-variant="mobile"
+                      className="hidden min-[340px]:flex sm:hidden items-center justify-end shrink-0"
+                    />
                   </div>
                 </div>
               </div>
@@ -6637,28 +6673,128 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                         className={`mt-1 ${darkInput}`}
                       />
                     </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                      <span className="text-[11px] text-slate-300">
-                        ব্রাউজার পুশ নোটিফিকেশন:{' '}
-                        <strong className="text-cyan-200">
-                          {pushPerm === 'granted'
-                            ? 'চালু আছে'
-                            : pushPerm === 'denied'
-                              ? 'ব্লকড'
-                              : 'বন্ধ'}
-                        </strong>
-                      </span>
-                      {pushPerm !== 'granted' && pushPerm !== 'unsupported' && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const next = await requestPushPermission();
-                            setPushPerm(next);
-                          }}
-                          className="rounded-lg border border-cyan-400/45 bg-cyan-500/20 px-2.5 py-1 text-[11px] font-semibold text-cyan-100 hover:bg-cyan-500/30 cursor-pointer"
-                        >
-                          পুশ চালু করুন
-                        </button>
+                    <div className="space-y-2 pt-1 border-t border-white/10">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] text-slate-300">
+                          ব্রাউজার ও FCM পুশ নোটিফিকেশন:{' '}
+                          <strong className="text-cyan-200">
+                            {pushPerm === 'granted'
+                              ? 'চালু আছে'
+                              : pushPerm === 'denied'
+                                ? 'ব্লকড'
+                                : pushPerm === 'unsupported'
+                                  ? 'অসমর্থিত'
+                                  : 'বন্ধ'}
+                          </strong>
+                        </span>
+                        {pushPerm !== 'unsupported' && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {pushPerm !== 'granted' ? (
+                              <button
+                                type="button"
+                                disabled={fcmBusy}
+                                onClick={async () => {
+                                  setFcmBusy(true);
+                                  setFcmNote(null);
+                                  try {
+                                    const next = await requestPushPermission();
+                                    setPushPerm(next);
+                                    if (next === 'granted') {
+                                      const res = await registerFcmPushToken({
+                                        uid: staffUid,
+                                        email: staffEmail,
+                                        role: isAdmin ? 'admin' : 'sub_admin',
+                                        requestPermissionIfDefault: false,
+                                      });
+                                      if (res.ok && res.token) {
+                                        setFcmToken(res.token);
+                                        setFcmNote('FCM Web Push ডিভাইস টোকেন সংযুক্ত হয়েছে।');
+                                      } else if (res.reason) {
+                                        setFcmNote(res.reason);
+                                      }
+                                    }
+                                  } finally {
+                                    setFcmBusy(false);
+                                  }
+                                }}
+                                className="rounded-lg border border-cyan-400/45 bg-cyan-500/20 px-2.5 py-1 text-[11px] font-semibold text-cyan-100 hover:bg-cyan-500/30 disabled:opacity-50 cursor-pointer"
+                              >
+                                {fcmBusy ? 'চালু হচ্ছে...' : 'পুশ চালু করুন'}
+                              </button>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={fcmBusy}
+                                  onClick={async () => {
+                                    setFcmBusy(true);
+                                    setFcmNote(null);
+                                    try {
+                                      const res = await registerFcmPushToken({
+                                        uid: staffUid,
+                                        email: staffEmail,
+                                        role: isAdmin ? 'admin' : 'sub_admin',
+                                        requestPermissionIfDefault: false,
+                                      });
+                                      if (res.ok && res.token) {
+                                        setFcmToken(res.token);
+                                        setFcmNote(
+                                          res.savedToFirestore
+                                            ? 'ডিভাইস টোকেন রিফ্রেশ ও সংরক্ষিত হয়েছে।'
+                                            : 'ডিভাইস টোকেন সক্রিয় হয়েছে।'
+                                        );
+                                      } else if (res.reason) {
+                                        setFcmNote(res.reason);
+                                      }
+                                    } finally {
+                                      setFcmBusy(false);
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-sky-400/40 bg-sky-500/15 px-2 py-1 text-[11px] font-semibold text-sky-100 hover:bg-sky-500/25 disabled:opacity-50 cursor-pointer"
+                                >
+                                  <RefreshCw className={`h-3 w-3 ${fcmBusy ? 'animate-spin' : ''}`} />
+                                  <span>{fcmToken ? 'টোকেন রিফ্রেশ' : 'টোকেন যুক্ত করুন'}</span>
+                                </button>
+                                {fcmToken && (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      try {
+                                        await navigator.clipboard.writeText(fcmToken);
+                                        setFcmCopied(true);
+                                        window.setTimeout(() => setFcmCopied(false), 2000);
+                                      } catch {
+                                        setFcmNote('কপি করা যায়নি।');
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-2 py-1 text-[11px] font-semibold text-emerald-100 hover:bg-emerald-500/25 cursor-pointer"
+                                  >
+                                    {fcmCopied ? (
+                                      <>
+                                        <Check className="h-3 w-3" />
+                                        <span>কপি হয়েছে</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy className="h-3 w-3" />
+                                        <span>টোকেন কপি</span>
+                                      </>
+                                    )}
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      {vapidSummary.configured && (
+                        <p className="text-[10px] text-slate-400">
+                          Web Push সার্টিফিকেট (Key pair):{' '}
+                          <span className="font-mono text-emerald-300">{vapidSummary.preview}</span>
+                        </p>
+                      )}
+                      {fcmNote && (
+                        <p className="text-[10px] text-cyan-200">{fcmNote}</p>
                       )}
                     </div>
                   </div>
@@ -7372,6 +7508,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             <button
               key={item.id}
               type="button"
+              data-agent-tab={item.id}
               onClick={() => navigateTo(item.id)}
               className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[10px] font-medium cursor-pointer ${
                 active ? 'text-cyan-300 bg-cyan-500/15 font-semibold' : 'text-slate-300'
@@ -7990,6 +8127,163 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           }}
         />
       )}
+      {/* Free Floating Voice Assistant — Phase 2 (confirmation-gated actions, 100% free, On/Off toggleable) */}
+      <FloatingVoiceAgent
+        context={{
+          role: isAdmin ? 'admin' : 'sub_admin',
+          userName: adminDisplayName,
+          brandName: settings.brandName,
+          activeTab,
+          beneficiaries,
+          products,
+          schedules,
+          distributions,
+          supportTickets,
+          unreadNotifications: unreadCount,
+          adminOnlyFinalApproval: Boolean(settings.adminOnlyFinalApproval),
+          capabilities: {
+            canApprove: true,
+            canReject: true,
+            canSendNotice: true,
+            canUpdateStock: isAdmin,
+            canExportReports: true,
+            canFillForms: true,
+          },
+          ...(isAdmin
+            ? {
+                subAdminsCount: subAdmins.length,
+                openFraudAlertsCount: fraudAlerts.filter(
+                  (a) => a.status === 'open' || a.status === 'under_review' || a.status === 'escalated'
+                ).length,
+                totalRevenue,
+                totalExpenses: Math.max(0, totalRevenue - netProfit),
+                netProfit,
+              }
+            : {}),
+        }}
+        onExecuteAction={async (action) => {
+          if (action.type === 'navigate' && action.tabId) {
+            const tab = action.tabId as StaffTab;
+            if (tab === 'requests') {
+              navigateTo('requests', 'pending');
+            } else if (tab === 'beneficiaries') {
+              setBenSubView('list');
+              navigateTo('beneficiaries', 'all');
+            } else if (tab === 'products') {
+              setProdSubView('catalog');
+              navigateTo('products');
+            } else {
+              navigateTo(tab);
+            }
+          } else if (action.type === 'open_subview') {
+            if (action.tabId === 'products') {
+              setProdSubView(action.subView === 'stock' ? 'inventory' : 'catalog');
+              navigateTo('products');
+            } else if (action.tabId === 'beneficiaries') {
+              setBenSubView(action.subView === 'limits' ? 'limits' : 'list');
+              navigateTo('beneficiaries');
+            }
+          } else if (action.type === 'filter_status' && action.statusFilter) {
+            setBenSubView('list');
+            setSearchQuery('');
+            setBenSearchCommitted(false);
+            setBenSearchDropdownOpen(false);
+            navigateTo(
+              action.statusFilter === 'pending' && action.tabId === 'requests'
+                ? 'requests'
+                : 'beneficiaries',
+              action.statusFilter
+            );
+          } else if (action.type === 'filter_ward' && action.ward) {
+            setBenSubView('list');
+            setSearchQuery('');
+            setSelectedCenterFilter('');
+            setSelectedWardFilter(action.ward);
+            setBenSearchCommitted(false);
+            setBenSearchDropdownOpen(false);
+            navigateTo('beneficiaries', 'all');
+          } else if (action.type === 'search_beneficiary' && action.query) {
+            setBenSubView('list');
+            setSelectedWardFilter('');
+            setSelectedCenterFilter('');
+            setStatusFilter('all');
+            setSearchQuery(action.query);
+            setGlobalSearch(action.query);
+            setBenSearchCommitted(true);
+            setBenSearchDropdownOpen(false);
+            setGlobalSearchOpen(false);
+            navigateTo('beneficiaries', 'all');
+          } else if (action.type === 'reset_filters') {
+            setBenSubView('list');
+            setSearchQuery('');
+            setGlobalSearch('');
+            setSelectedWardFilter('');
+            setSelectedCenterFilter('');
+            setBenSearchCommitted(false);
+            setBenSearchDropdownOpen(false);
+            navigateTo('beneficiaries', 'all');
+          } else if (action.type === 'fill_beneficiary_form') {
+            const d = action.draftFields || {};
+            if (d.name) setBName(d.name);
+            if (d.fatherName) setBFather(d.fatherName);
+            if (d.motherName) setBMother(d.motherName);
+            if (d.nidNumber) setBNid(d.nidNumber.replace(/\D/g, ''));
+            if (d.phone) setBPhone(d.phone.replace(/\D/g, ''));
+            if (d.ward) setBWard(d.ward);
+            if (d.center) setBCenter(d.center);
+            setBenSubView('list');
+            setShowAddBeneficiary(true);
+            navigateTo('beneficiaries', 'all');
+            showSuccess('ভয়েস সহায়ক নতুন গ্রাহক ফর্ম পূরণ করেছে। যাচাই করে সংরক্ষণ করুন।');
+          } else if (action.type === 'fill_notice_form') {
+            if (action.noticeTitle) setCustomNotifTitle(action.noticeTitle);
+            if (action.noticeMessage) setCustomNotifMsg(action.noticeMessage);
+            if (action.noticeAudience === 'ward' && action.ward) {
+              setCustomNotifAudience('ward');
+              setCustomNotifWard(action.ward);
+            } else {
+              setCustomNotifAudience('all');
+            }
+            navigateTo('notifications');
+            showSuccess('নোটিশ ফর্ম খুলে খসড়া পূরণ করা হয়েছে। যাচাই করে পাঠান।');
+          } else if (
+            action.type === 'send_notice' ||
+            action.type === 'update_stock' ||
+            action.type === 'approve_beneficiary' ||
+            action.type === 'reject_beneficiary' ||
+            action.type === 'export_report'
+          ) {
+            if (action.type === 'update_stock') {
+              setProdSubView('inventory');
+              navigateTo('products');
+            } else if (action.tabId) {
+              navigateTo(action.tabId as StaffTab);
+            }
+            return executeVoiceMutationAction(action, {
+              role: isAdmin ? 'admin' : 'sub_admin',
+              staffEmail,
+              brandName: settings.brandName,
+              brandSubtitle: settings.brandSubtitle,
+              lang,
+              beneficiaries,
+              products,
+              schedules,
+              distributions,
+              supportTickets,
+              capabilities: {
+                canApprove: true,
+                canReject: true,
+                canSendNotice: true,
+                canUpdateStock: isAdmin,
+                canExportReports: true,
+                canFillForms: true,
+              },
+              onNotifySuccess: showSuccess,
+              onRefreshInventory,
+            });
+          }
+        }}
+      />
     </div>
   );
 };

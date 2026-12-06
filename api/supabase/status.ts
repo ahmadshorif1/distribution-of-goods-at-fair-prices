@@ -3,6 +3,9 @@ import {
   SUPABASE_PUBLISHABLE_KEY,
   SUPABASE_SECRET_KEY,
   SUPABASE_URL,
+  applyApiSecurityHeaders,
+  isVerifiedAdmin,
+  verifyFirebaseRequest,
   type ApiRequest,
   type ApiResponse,
 } from '../_lib/shared';
@@ -10,8 +13,19 @@ import {
 const SUPABASE_TABLES = ['beneficiaries', 'distributions', 'expenses', 'products'] as const;
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
+  applyApiSecurityHeaders(res);
   if (req.method && req.method !== 'GET') {
     res.status(405).json({ ok: false, error: 'Method Not Allowed' });
+    return;
+  }
+
+  const user = await verifyFirebaseRequest(req, res);
+  if (!user) return;
+  if (!(await isVerifiedAdmin(user))) {
+    res.status(403).json({
+      ok: false,
+      error: 'শুধুমাত্র অনুমোদিত অ্যাডমিন ডাটাবেস স্ট্যাটাস দেখতে পারবেন।',
+    });
     return;
   }
 
@@ -50,10 +64,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           res.status(200).json({
             ok: false,
             configured: true,
-            url: SUPABASE_URL,
             tablesExist: false,
             hasSecretKey: Boolean(SUPABASE_SECRET_KEY),
-            message: `সুপাবেজ টেবিল যাচাইয়ে ত্রুটি (${table}): ${result.error.message}`,
+            message: `সুপাবেজ টেবিল যাচাইয়ে ত্রুটি (${table})। অনুগ্রহ করে RLS পলিসি যাচাই করুন।`,
           });
           return;
         }
@@ -69,7 +82,6 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     res.status(200).json({
       ok: true,
       configured: true,
-      url: SUPABASE_URL,
       tablesExist,
       missingTables,
       counts,
@@ -80,10 +92,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           ? 'সুপাবেজ সংযোগ ও ৪টি টেবিলই সফলভাবে তৈরি আছে! এখন ডাটা পাঠাতে "ফায়ারবেজ ➔ সুপাবেজে ডাটা সিঙ্ক করুন" বাটনে ক্লিক করুন।'
           : `সুপাবেজ সংযোগ ও ডাটাবেস টেবিল সম্পূর্ণ সক্রিয়। (গ্রাহক: ${counts.beneficiaries}, বিতরণ: ${counts.distributions}, খরচ: ${counts.expenses}, পণ্য: ${counts.products})`,
     });
-  } catch (err) {
+  } catch {
     res.status(500).json({
       ok: false,
-      error: err instanceof Error ? err.message : 'সুপাবেজ স্ট্যাটাস ত্রুটি',
+      error: 'সুপাবেজ স্ট্যাটাস যাচাই করতে সার্ভার ত্রুটি হয়েছে।',
     });
   }
 }

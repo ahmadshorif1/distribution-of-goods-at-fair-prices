@@ -70,6 +70,7 @@ import { BrandMark } from './BrandMark';
 import { CitizenSupportPanel } from './CitizenSupportPanel';
 import { DigitalIdCard } from './DigitalIdCard';
 import { PWAInstallButton } from './PWAInstallButton';
+import { FloatingVoiceAgent } from './FloatingVoiceAgent';
 import { useNotificationReadState } from '../hooks/useNotificationReadState';
 import {
   getPushPermission,
@@ -81,6 +82,7 @@ import {
   verifyPasswordOnServer,
   verifyPhoneOtp,
 } from '../services/gateway';
+import { registerFcmPushToken } from '../services/fcmPushService';
 import { createProfileChangeRequest } from '../services/citizenWorkflowService';
 import {
   CitizenAvatarIllustration,
@@ -569,7 +571,19 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
     const next = await requestPushPermission();
     setPushPerm(next);
     if (next === 'granted') {
-      showToast('ব্রাউজার পুশ নোটিফিকেশন সফলভাবে চালু হয়েছে।');
+      const fcmRes = await registerFcmPushToken({
+        uid: userUid,
+        email: userEmail,
+        role: isAdminPreview ? 'admin' : 'citizen',
+        ward: beneficiary?.ward,
+        nidNumber: beneficiary?.nidNumber,
+        requestPermissionIfDefault: false,
+      });
+      showToast(
+        fcmRes.ok
+          ? 'ওয়েব পুশ নোটিফিকেশন (FCM) সফলভাবে চালু হয়েছে।'
+          : 'ব্রাউজার পুশ নোটিফিকেশন সফলভাবে চালু হয়েছে।'
+      );
       void triggerBrowserPush(
         settings.brandName,
         'বিতরণের তারিখ, সময় ও পণ্য গ্রহণের রশিদ সরাসরি পুশ নোটিফিকেশনে পাবেন।'
@@ -1403,6 +1417,7 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
                 <button
                   key={item.id}
                   type="button"
+                  data-agent-tab={item.id}
                   onClick={() => navigateTo(item.id)}
                   className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 font-medium transition-all cursor-pointer ${
                     isActive
@@ -1455,6 +1470,7 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
             <div className="flex items-center gap-2 min-w-0">
               <button
                 type="button"
+                data-agent-menu="true"
                 onClick={() => setSidebarOpen(true)}
                 className="flex h-8 w-8 items-center justify-center rounded-xl border border-cyan-400/30 bg-[#0D1E45] text-slate-200 hover:bg-sky-900/50 md:hidden shrink-0 cursor-pointer"
                 aria-label="মেনু খুলুন"
@@ -3571,6 +3587,7 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
             <button
               key={item.id}
               type="button"
+              data-agent-tab={item.id}
               onClick={() => navigateTo(item.id)}
               className={`relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold cursor-pointer ${
                 active ? 'text-cyan-300' : 'text-slate-400'
@@ -3589,6 +3606,26 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
           );
         })}
       </nav>
+      {/* Phase 1 Free Floating Voice Assistant (strictly personal citizen scope, On/Off toggleable) */}
+      <FloatingVoiceAgent
+        context={{
+          role: 'citizen',
+          userName: citizenDisplayName,
+          brandName: settings.brandName,
+          activeTab,
+          beneficiaries: effectiveBeneficiary ? [effectiveBeneficiary] : [],
+          products: activeProducts,
+          schedules,
+          distributions,
+          supportTickets,
+          unreadNotifications: unreadCount,
+        }}
+        onExecuteAction={(action) => {
+          if (action.type === 'navigate' && action.tabId) {
+            navigateTo(action.tabId as CitizenTab);
+          }
+        }}
+      />
     </div>
   );
 };

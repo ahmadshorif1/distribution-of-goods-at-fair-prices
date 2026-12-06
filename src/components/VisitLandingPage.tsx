@@ -26,6 +26,7 @@ import { BrandMark } from './BrandMark';
 import { PWAInstallButton } from './PWAInstallButton';
 import { VALIDATION_RULES } from '../types';
 import { normalizeBdPhone, normalizeDigits } from '../utils/helpers';
+import { getSafeCanonicalUrl } from '../utils/security';
 import heroDistributionImg from '../assets/images/fair_price_distribution_hero_1795921773198.jpg';
 
 export interface CitizenAuthPayload {
@@ -566,7 +567,7 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
                   </div>
                   {combinedCardError.includes('পপ-আপ') && isInsideIframe && typeof window !== 'undefined' && (
                     <a
-                      href={window.location.href}
+                      href={getSafeCanonicalUrl()}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/50 bg-cyan-950/80 px-3 py-1.5 text-[11px] font-bold text-cyan-200 hover:bg-cyan-900/80 transition-colors"

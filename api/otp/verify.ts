@@ -1,15 +1,27 @@
 import {
   OTP_REGEX,
   PHONE_REGEX,
+  applyApiSecurityHeaders,
+  hasInjectionKey,
   verifyFirebaseRequest,
   verifyOtpChallenge,
+  verifySameOriginRequest,
   type ApiRequest,
   type ApiResponse,
 } from '../_lib/shared';
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
+  applyApiSecurityHeaders(res);
+
   if (req.method !== 'POST') {
     res.status(405).json({ ok: false, error: 'Method Not Allowed' });
+    return;
+  }
+
+  if (!verifySameOriginRequest(req, res)) return;
+
+  if (hasInjectionKey(req.body)) {
+    res.status(400).json({ ok: false, error: 'অবৈধ ইনপুট কাঠামো শনাক্ত হয়েছে।' });
     return;
   }
 
@@ -25,7 +37,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     return;
   }
 
-  if (!otpToken) {
+  if (!otpToken || otpToken.length > 400) {
     res.status(400).json({
       ok: false,
       error: 'OTP পাওয়া যায়নি বা মেয়াদ শেষ হয়েছে। অনুগ্রহ করে নতুন OTP পাঠান।',

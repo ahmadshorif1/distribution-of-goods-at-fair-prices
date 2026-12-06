@@ -1,4 +1,5 @@
 import { VALIDATION_RULES } from '../types';
+import { safeJsonParse } from './security';
 
 export function generateCardNumber(nidNumber: string): string {
   const year = new Date().getFullYear();
@@ -45,7 +46,8 @@ export function parseScannedQrInput(raw: string): ParsedQrPayload | null {
   // 1. JSON payload encoded by DigitalIdCard (supports v2 token-only & legacy v1)
   if (trimmed.startsWith('{')) {
     try {
-      const parsed = JSON.parse(trimmed) as { v?: number; nid?: string; card?: string; tok?: string };
+      const parsed = safeJsonParse<{ v?: number; nid?: string; card?: string; tok?: string }>(trimmed);
+      if (!parsed || typeof parsed !== 'object') return null;
       if (typeof parsed.tok === 'string' && parsed.tok.trim().length >= 8 && parsed.tok.trim().length <= 120) {
         const cleanTok = parsed.tok.trim();
         const validNid =

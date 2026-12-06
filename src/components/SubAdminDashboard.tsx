@@ -101,6 +101,8 @@ import { CANCELLATION_REASON_LABELS } from '../services/inventoryLimitService';
 import { useLanguage } from '../i18n/LanguageContext';
 import { ReportExportCenterPanel } from './ReportExportCenterPanel';
 import { FraudDetectionPanel } from './FraudDetectionPanel';
+import { FloatingVoiceAgent } from './FloatingVoiceAgent';
+import { executeVoiceMutationAction } from '../services/voiceAgentExecutor';
 import type { BeneficiaryLimitConfig, BeneficiaryMonthlyUsage, FraudAlert } from '../types';
 
 export type SubAdminTab =
@@ -1194,6 +1196,7 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                 <button
                   key={item.id}
                   type="button"
+                  data-agent-tab={item.id}
                   onClick={() =>
                     navigateTo(
                       item.id,
@@ -1249,6 +1252,7 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
             <div className="flex items-center gap-2 flex-1 min-w-0">
               <button
                 type="button"
+                data-agent-menu="true"
                 onClick={() => setSidebarOpen(true)}
                 className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-400/30 bg-[#0D1E45] text-slate-200 hover:bg-sky-900/50 md:hidden shrink-0 cursor-pointer"
                 aria-label="মেনু খুলুন"
@@ -1526,7 +1530,7 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
           {activeTab === 'overview' && (
             <div className="flex flex-col gap-2.5 md:flex-1 md:min-h-0 md:grid md:grid-rows-[auto_auto_minmax(0,1.02fr)_minmax(0,0.98fr)] md:gap-2">
               {/* Row 1: Luminous Emerald-Cyan-Blue Hero Banner */}
-              <div className="hero-emerald-aurora relative overflow-hidden rounded-2xl px-4 py-1.5 md:px-5 md:py-1.5">
+              <div className="hero-emerald-aurora relative overflow-hidden rounded-2xl px-4 py-2 md:px-5 md:py-1.5">
                 <div className="relative z-10 flex flex-col justify-between gap-2 md:flex-row md:items-center">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="orb-3d-cyan hidden sm:flex h-10 w-10 items-center justify-center rounded-2xl text-white shrink-0">
@@ -1545,14 +1549,21 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                     </div>
                   </div>
 
+                  {/* Desktop Dedicated AI Bot Dock Slot */}
+                  <div
+                    data-voice-agent-slot="true"
+                    data-voice-slot-variant="desktop"
+                    className="hidden lg:flex items-center justify-center shrink-0 mx-1 xl:mx-2"
+                  />
+
                   <div className="flex items-center justify-between gap-2 md:justify-end shrink-0">
                     <div className="hidden md:block">
-                      <TruckDistributionBannerIllustration className="h-[66px] w-56 xl:h-[74px] xl:w-64" />
+                      <TruckDistributionBannerIllustration className="h-[66px] w-32 xl:h-[74px] xl:w-48" />
                     </div>
-                    <div className="flex flex-col items-end gap-1">
-                      <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-300/60 bg-emerald-500/25 px-3 py-1 text-[11px] font-semibold text-emerald-100 whitespace-nowrap shadow-[0_0_16px_rgba(16,185,129,0.35)]">
-                        <MapPin className="h-3.5 w-3.5 text-emerald-300" />
-                        <span>এলাকা: {displayWard}{dealerName ? ` (${dealerName})` : ''}</span>
+                    <div className="flex flex-col items-start md:items-end gap-1 min-w-0">
+                      <span className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-emerald-300/60 bg-emerald-500/25 px-3 py-1 text-[11px] font-semibold text-emerald-100 truncate shadow-[0_0_16px_rgba(16,185,129,0.35)]">
+                        <MapPin className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+                        <span className="truncate">এলাকা: {displayWard}{dealerName ? ` (${dealerName})` : ''}</span>
                       </span>
                       {typeof beneficiaryQuota === 'number' && beneficiaryQuota > 0 && (
                         <span
@@ -1567,6 +1578,12 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
                         </span>
                       )}
                     </div>
+                    {/* Mobile Dedicated AI Bot Dock Slot */}
+                    <div
+                      data-voice-agent-slot="true"
+                      data-voice-slot-variant="mobile"
+                      className="hidden min-[340px]:flex sm:hidden items-center justify-end shrink-0"
+                    />
                   </div>
                 </div>
               </div>
@@ -3849,6 +3866,7 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
             <button
               key={item.id}
               type="button"
+              data-agent-tab={item.id}
               onClick={() => navigateTo(item.id)}
               className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[10px] font-medium cursor-pointer ${
                 active ? 'text-cyan-300 bg-cyan-500/15 font-semibold' : 'text-slate-300'
@@ -4198,6 +4216,151 @@ export const SubAdminDashboard: React.FC<SubAdminDashboardProps> = ({
           }}
         />
       )}
+      {/* Free Floating Voice Assistant — Phase 2 (strictly area-scoped, confirmation-gated, On/Off toggleable) */}
+      <FloatingVoiceAgent
+        context={{
+          role: 'sub_admin',
+          userName: officerName,
+          brandName: settings.brandName,
+          assignedWard: scopedWard || assignedWard,
+          activeTab,
+          beneficiaries: areaBeneficiaries,
+          products,
+          schedules: areaSchedules,
+          distributions: areaDistributions,
+          supportTickets,
+          unreadNotifications: unreadCount,
+          adminOnlyFinalApproval: Boolean(settings.adminOnlyFinalApproval),
+          capabilities: {
+            canApprove: canApproveNow,
+            canReject: canRejectNow,
+            canSendNotice: canSendNotifNow,
+            canUpdateStock: false,
+            canExportReports: isAdminPreview || effectivePerms.canExportReports !== false,
+            canFillForms: true,
+          },
+        }}
+        onExecuteAction={async (action) => {
+          const subCapabilities = {
+            canApprove: canApproveNow,
+            canReject: canRejectNow,
+            canSendNotice: canSendNotifNow,
+            canUpdateStock: false,
+            canExportReports: isAdminPreview || effectivePerms.canExportReports !== false,
+            canFillForms: true,
+          };
+
+          if (action.type === 'navigate' && action.tabId) {
+            const tab = action.tabId as SubAdminTab;
+            if (tab === 'requests') {
+              navigateTo('requests', 'pending');
+            } else if (tab === 'beneficiaries') {
+              setBenSubView('list');
+              navigateTo('beneficiaries', 'all');
+            } else if (tab === 'products') {
+              setProdSubView('cards');
+              navigateTo('products');
+            } else {
+              navigateTo(tab);
+            }
+          } else if (action.type === 'open_subview') {
+            if (action.tabId === 'products') {
+              setProdSubView(action.subView === 'stock' ? 'stock' : 'cards');
+              navigateTo('products');
+            } else if (action.tabId === 'beneficiaries') {
+              setBenSubView(action.subView === 'limits' ? 'limits' : 'list');
+              navigateTo('beneficiaries');
+            }
+          } else if (action.type === 'filter_status' && action.statusFilter) {
+            setBenSubView('list');
+            setSearchQuery('');
+            setBenSearchCommitted(false);
+            setBenSearchDropdownOpen(false);
+            navigateTo(
+              action.statusFilter === 'pending' && action.tabId === 'requests'
+                ? 'requests'
+                : 'beneficiaries',
+              action.statusFilter
+            );
+          } else if (action.type === 'filter_ward' && action.ward) {
+            setBenSubView('list');
+            setSearchQuery('');
+            setSelectedCenterFilter('');
+            setSelectedWardFilter(scopedWard || action.ward);
+            setBenSearchCommitted(false);
+            setBenSearchDropdownOpen(false);
+            navigateTo('beneficiaries', 'all');
+          } else if (action.type === 'search_beneficiary' && action.query) {
+            setBenSubView('list');
+            setSelectedWardFilter('');
+            setSelectedCenterFilter('');
+            setStatusFilter('all');
+            setSearchQuery(action.query);
+            setGlobalSearch(action.query);
+            setBenSearchCommitted(true);
+            setBenSearchDropdownOpen(false);
+            setGlobalSearchOpen(false);
+            navigateTo('beneficiaries', 'all');
+          } else if (action.type === 'reset_filters') {
+            setBenSubView('list');
+            setSearchQuery('');
+            setGlobalSearch('');
+            setSelectedWardFilter('');
+            setSelectedCenterFilter('');
+            setBenSearchCommitted(false);
+            setBenSearchDropdownOpen(false);
+            navigateTo('beneficiaries', 'all');
+          } else if (action.type === 'fill_beneficiary_form') {
+            const d = action.draftFields || {};
+            if (d.name) setBName(d.name);
+            if (d.fatherName) setBFather(d.fatherName);
+            if (d.motherName) setBMother(d.motherName);
+            if (d.nidNumber) setBNid(d.nidNumber.replace(/\D/g, ''));
+            if (d.phone) setBPhone(d.phone.replace(/\D/g, ''));
+            if (scopedWard) {
+              setBWard(scopedWard);
+            } else if (d.ward) {
+              setBWard(d.ward);
+            }
+            if (d.center) setBCenter(d.center);
+            setBenSubView('list');
+            setShowAddBeneficiary(true);
+            navigateTo('beneficiaries', 'all');
+            showSuccess('ভয়েস সহায়ক নতুন গ্রাহক ফর্ম পূরণ করেছে। যাচাই করে সংরক্ষণ করুন।');
+          } else if (action.type === 'fill_notice_form') {
+            if (action.noticeTitle) setCustomNotifTitle(action.noticeTitle);
+            if (action.noticeMessage) setCustomNotifMsg(action.noticeMessage);
+            navigateTo('notifications');
+            showSuccess('নোটিশ ফর্ম খুলে খসড়া পূরণ করা হয়েছে। যাচাই করে পাঠান।');
+          } else if (
+            action.type === 'send_notice' ||
+            action.type === 'update_stock' ||
+            action.type === 'approve_beneficiary' ||
+            action.type === 'reject_beneficiary' ||
+            action.type === 'export_report'
+          ) {
+            if (action.tabId) {
+              navigateTo(action.tabId as SubAdminTab);
+            }
+            return executeVoiceMutationAction(action, {
+              role: 'sub_admin',
+              staffEmail,
+              brandName: settings.brandName,
+              brandSubtitle: settings.brandSubtitle,
+              lang,
+              assignedWard: scopedWard || assignedWard,
+              beneficiaries: areaBeneficiaries,
+              products,
+              schedules: areaSchedules,
+              distributions: areaDistributions,
+              supportTickets,
+              capabilities: subCapabilities,
+              onNotifySuccess: showSuccess,
+              onRefreshInventory,
+            });
+          }
+        }}
+      />
     </div>
   );
 };

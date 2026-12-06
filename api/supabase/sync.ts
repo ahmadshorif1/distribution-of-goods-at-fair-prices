@@ -1,9 +1,18 @@
 import { createClient } from '@supabase/supabase-js';
 import {
+  ALLOWED_BEN_STATUS,
+  ALLOWED_COLLECTED_BY,
+  ALLOWED_EXPENSE_CATEGORY,
+  DATE_REGEX,
   SUPABASE_PUBLISHABLE_KEY,
   SUPABASE_SECRET_KEY,
   SUPABASE_URL,
+  applyApiSecurityHeaders,
+  hasInjectionKey,
+  isVerifiedAdmin,
+  stripControlChars,
   verifyFirebaseRequest,
+  verifySameOriginRequest,
   type ApiRequest,
   type ApiResponse,
 } from '../_lib/shared';
@@ -20,15 +29,25 @@ function dedupeByKey<T extends Record<string, unknown>>(rows: T[], key: keyof T)
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
+  applyApiSecurityHeaders(res);
   if (req.method !== 'POST') {
     res.status(405).json({ ok: false, error: 'Method Not Allowed' });
     return;
   }
+  if (!verifySameOriginRequest(req, res)) return;
 
   const user = await verifyFirebaseRequest(req, res);
   if (!user) return;
-  if (!user.emailVerified) {
-    res.status(403).json({ ok: false, error: 'ভেরিফাইড অ্যাকাউন্ট প্রয়োজন।' });
+  if (!(await isVerifiedAdmin(user))) {
+    res.status(403).json({
+      ok: false,
+      error: 'শুধুমাত্র অনুমোদিত অ্যাডমিন ডাটা সিঙ্ক করতে পারবেন।',
+    });
+    return;
+  }
+
+  if (req.body && hasInjectionKey(req.body)) {
+    res.status(400).json({ ok: false, error: 'সন্দেহজনক পে-লোড কী ব্লক করা হয়েছে।' });
     return;
   }
 
@@ -54,6 +73,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     let syncedExp = 0;
     let syncedProd = 0;
     const validNids = new Set<string>();
+    const fallbackDate = new Date().toISOString().split('T')[0];
 
     const handleTableError = (error: { code?: string; message?: string }) => {
       if (error.code === 'PGRST205') {
@@ -76,19 +96,25 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
     if (Array.isArray(beneficiaries) && beneficiaries.length > 0) {
       const payload = dedupeByKey(
-        beneficiaries.slice(0, MAX_ROWS_PER_TABLE).map((b) => ({
-          nid_number: String(b.nidNumber || '').trim().slice(0, 20),
-          card_number: String(b.cardNumber || '').trim().slice(0, 32),
-          name: String(b.name || '').trim().slice(0, 100),
-          father_name: b.fatherName ? String(b.fatherName).trim().slice(0, 100) : null,
-          mother_name: b.motherName ? String(b.motherName).trim().slice(0, 100) : null,
-          phone: String(b.phone || '').trim().slice(0, 15),
-          ward: String(b.ward || '').trim().slice(0, 80),
-          center: String(b.center || '').trim().slice(0, 120),
-          nominee_name: b.nomineeName ? String(b.nomineeName).trim().slice(0, 100) : null,
-          nominee_nid: b.nomineeNid ? String(b.nomineeNid).trim().slice(0, 20) : null,
-          status: String(b.status || 'approved').trim().slice(0, 20),
-        })),
+        beneficiaries
+          .slice(0, MAX_ROWS_PER_TABLE)
+          .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object'))
+          .map((b) => {
+            const rawStatus = stripControlChars(b.status, 20).toLowerCase();
+            return {
+              nid_number: stripControlChars(b.nidNumber, 20),
+              card_number: stripControlChars(b.cardNumber, 32),
+              name: stripControlChars(b.name, 100),
+              father_name: b.fatherName ? stripControlChars(b.fatherName, 100) || null : null,
+              mother_name: b.motherName ? stripControlChars(b.motherName, 100) || null : null,
+              phone: stripControlChars(b.phone, 15),
+              ward: stripControlChars(b.ward, 80),
+              center: stripControlChars(b.center, 120),
+              nominee_name: b.nomineeName ? stripControlChars(b.nomineeName, 100) || null : null,
+              nominee_nid: b.nomineeNid ? stripControlChars(b.nomineeNid, 20) || null : null,
+              status: ALLOWED_BEN_STATUS.has(rawStatus) ? rawStatus : 'approved',
+            };
+          }),
         'nid_number'
       );
 
@@ -105,19 +131,26 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
     if (Array.isArray(distributions) && distributions.length > 0) {
       const payload = dedupeByKey(
-        distributions.slice(0, MAX_ROWS_PER_TABLE).map((d) => ({
-          id: String(d.id || '').trim().slice(0, 150),
-          schedule_id: String(d.scheduleId || '').trim().slice(0, 128),
-          schedule_title: String(d.scheduleTitle || '').trim().slice(0, 120),
-          distribution_date: String(d.distributionDate || new Date().toISOString().split('T')[0]).slice(0, 10),
-          nid_number: String(d.nidNumber || '').trim().slice(0, 20) || null,
-          beneficiary_name: String(d.beneficiaryName || '').trim().slice(0, 100),
-          card_number: String(d.cardNumber || '').trim().slice(0, 32),
-          total_price: Number.isFinite(Number(d.totalPrice)) ? Number(d.totalPrice) : 0,
-          collected_by: String(d.collectedBy || 'beneficiary').trim().slice(0, 20),
-          collector_name: String(d.collectorName || '').trim().slice(0, 100),
-          confirmed_by_email: String(d.confirmedByEmail || '').trim().slice(0, 160),
-        })),
+        distributions
+          .slice(0, MAX_ROWS_PER_TABLE)
+          .filter((d): d is Record<string, unknown> => Boolean(d && typeof d === 'object'))
+          .map((d) => {
+            const dVal = stripControlChars(d.distributionDate, 10);
+            const collected = stripControlChars(d.collectedBy, 20).toLowerCase();
+            return {
+              id: stripControlChars(d.id, 150),
+              schedule_id: stripControlChars(d.scheduleId, 128),
+              schedule_title: stripControlChars(d.scheduleTitle, 120),
+              distribution_date: DATE_REGEX.test(dVal) ? dVal : fallbackDate,
+              nid_number: stripControlChars(d.nidNumber, 20) || null,
+              beneficiary_name: stripControlChars(d.beneficiaryName, 100),
+              card_number: stripControlChars(d.cardNumber, 32),
+              total_price: Number.isFinite(Number(d.totalPrice)) ? Math.max(0, Number(d.totalPrice)) : 0,
+              collected_by: ALLOWED_COLLECTED_BY.has(collected) ? collected : 'beneficiary',
+              collector_name: stripControlChars(d.collectorName, 100),
+              confirmed_by_email: stripControlChars(d.confirmedByEmail, 160),
+            };
+          }),
         'id'
       );
 
@@ -145,15 +178,22 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
     if (Array.isArray(expenses) && expenses.length > 0) {
       const payload = dedupeByKey(
-        expenses.slice(0, MAX_ROWS_PER_TABLE).map((e) => ({
-          id: String(e.id || '').trim().slice(0, 128),
-          title: String(e.title || '').trim().slice(0, 120),
-          amount: Number.isFinite(Number(e.amount)) ? Number(e.amount) : 0,
-          category: String(e.category || 'procurement').trim().slice(0, 30),
-          expense_date: String(e.expenseDate || new Date().toISOString().split('T')[0]).slice(0, 10),
-          note: String(e.note || '').slice(0, 1000),
-          created_by: String(e.createdBy || '').trim().slice(0, 160),
-        })),
+        expenses
+          .slice(0, MAX_ROWS_PER_TABLE)
+          .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object'))
+          .map((e) => {
+            const eVal = stripControlChars(e.expenseDate, 10);
+            const cat = stripControlChars(e.category, 30).toLowerCase();
+            return {
+              id: stripControlChars(e.id, 128),
+              title: stripControlChars(e.title, 120),
+              amount: Number.isFinite(Number(e.amount)) ? Math.max(0, Number(e.amount)) : 0,
+              category: ALLOWED_EXPENSE_CATEGORY.has(cat) ? cat : 'procurement',
+              expense_date: DATE_REGEX.test(eVal) ? eVal : fallbackDate,
+              note: stripControlChars(e.note, 1000),
+              created_by: stripControlChars(e.createdBy, 160),
+            };
+          }),
         'id'
       );
 
@@ -169,17 +209,29 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
     if (Array.isArray(products) && products.length > 0) {
       const payload = dedupeByKey(
-        products.slice(0, MAX_ROWS_PER_TABLE).map((p) => ({
-          id: String(p.id || '').trim().slice(0, 128),
-          name: String(p.name || '').trim().slice(0, 100),
-          unit: String(p.unit || 'কেজি').trim().slice(0, 40),
-          fair_price: Number.isFinite(Number(p.fairPrice)) ? Number(p.fairPrice) : 0,
-          market_price: p.marketPrice && Number.isFinite(Number(p.marketPrice)) ? Number(p.marketPrice) : null,
-          stock_quantity: Number.isFinite(Number(p.stockQuantity)) ? Number(p.stockQuantity) : 0,
-          allocated_quantity: Number.isFinite(Number(p.allocatedQuantity)) ? Number(p.allocatedQuantity) : 0,
-          distributed_quantity: Number.isFinite(Number(p.distributedQuantity)) ? Number(p.distributedQuantity) : 0,
-          is_active: Boolean(p.isActive),
-        })),
+        products
+          .slice(0, MAX_ROWS_PER_TABLE)
+          .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+          .map((p) => ({
+            id: stripControlChars(p.id, 128),
+            name: stripControlChars(p.name, 100),
+            unit: stripControlChars(p.unit, 40) || 'কেজি',
+            fair_price: Number.isFinite(Number(p.fairPrice)) ? Math.max(0, Number(p.fairPrice)) : 0,
+            market_price:
+              p.marketPrice && Number.isFinite(Number(p.marketPrice))
+                ? Math.max(0, Number(p.marketPrice))
+                : null,
+            stock_quantity: Number.isFinite(Number(p.stockQuantity))
+              ? Math.max(0, Number(p.stockQuantity))
+              : 0,
+            allocated_quantity: Number.isFinite(Number(p.allocatedQuantity))
+              ? Math.max(0, Number(p.allocatedQuantity))
+              : 0,
+            distributed_quantity: Number.isFinite(Number(p.distributedQuantity))
+              ? Math.max(0, Number(p.distributedQuantity))
+              : 0,
+            is_active: Boolean(p.isActive),
+          })),
         'id'
       );
 
@@ -207,7 +259,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     console.error('Supabase sync error:', err);
     res.status(500).json({
       ok: false,
-      error: err instanceof Error ? err.message : 'সুপাবেজ ডাটা সিঙ্ক ব্যর্থ হয়েছে।',
+      error: 'সুপাবেজ ডাটা সিঙ্ক ব্যর্থ হয়েছে। অনুগ্রহ করে পরে আবার চেষ্টা করুন।',
     });
   }
 }

@@ -108,10 +108,14 @@ function formatSupabaseError(err: unknown): { message: string; needsSchemaRun?: 
   return { message: code ? `${rawMsg} (${code})` : rawMsg };
 }
 
-export const testSupabaseConnection = async (): Promise<SupabaseStatusResult> => {
+export const testSupabaseConnection = async (idToken?: string): Promise<SupabaseStatusResult> => {
   // Prefer server-side status check first so SUPABASE_SECRET_KEY is utilized when configured
   try {
-    const resp = await fetch('/api/supabase/status', { method: 'GET' });
+    const headers: Record<string, string> = {};
+    if (idToken) {
+      headers.Authorization = `Bearer ${idToken}`;
+    }
+    const resp = await fetch('/api/supabase/status', { method: 'GET', headers });
     const text = await resp.text();
     if (resp.ok && text) {
       const data = JSON.parse(text) as {
@@ -304,6 +308,15 @@ CREATE POLICY "Allow all access on expenses" ON expenses FOR ALL USING (true) WI
 DROP POLICY IF EXISTS "Allow all access on products" ON products;
 CREATE POLICY "Allow all access on products" ON products FOR ALL USING (true) WITH CHECK (true);
 
+-- [প্রোডাকশন নিরাপত্তা নির্দেশনা — ঐচ্ছিক তবে অত্যন্ত সুপারিশকৃত]
+-- আপনার সার্ভার/Vercel এনভায়রনমেন্টে SUPABASE_SECRET_KEY যুক্ত করার পর নিচের ৪টি লাইন
+-- আনকমেন্ট করে Run করলে ব্রাউজার থেকে সরাসরি কোনো আনঅথোরাইজড ব্যক্তি টেবিল অ্যাক্সেস করতে পারবে না
+-- (শুধুমাত্র অ্যাডমিন-যাচাইকৃত সার্ভার রুট থেকেই ব্যাকআপ সিঙ্ক চলবে):
+-- DROP POLICY IF EXISTS "Allow all access on beneficiaries" ON beneficiaries;
+-- DROP POLICY IF EXISTS "Allow all access on distributions" ON distributions;
+-- DROP POLICY IF EXISTS "Allow all access on expenses" ON expenses;
+-- DROP POLICY IF EXISTS "Allow all access on products" ON products;
+
 -- 6. Verification Query (টেবিলগুলো তৈরি হয়েছে কিনা সরাসরি নিচে ফলাফল দেখাবে)
 SELECT table_name AS "টেবিলের_নাম", 'সফলভাবে তৈরি (Ready)' AS "অবস্থা"
 FROM information_schema.tables
@@ -390,7 +403,7 @@ export const syncFirebaseToSupabase = async (
     compactExpenses.length === 0 &&
     compactProducts.length === 0
   ) {
-    const check = await testSupabaseConnection();
+    const check = await testSupabaseConnection(idToken);
     if (!check.tablesExist) {
       return {
         ok: false,

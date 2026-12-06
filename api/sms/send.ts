@@ -1,27 +1,42 @@
 import {
   PHONE_REGEX,
+  applyApiSecurityHeaders,
   dispatchSmsViaGateway,
+  hasInjectionKey,
+  isVerifiedStaff,
+  stripControlChars,
   verifyFirebaseRequest,
+  verifySameOriginRequest,
   type ApiRequest,
   type ApiResponse,
 } from '../_lib/shared';
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
+  applyApiSecurityHeaders(res);
   if (req.method !== 'POST') {
     res.status(405).json({ ok: false, error: 'Method Not Allowed' });
     return;
   }
+  if (!verifySameOriginRequest(req, res)) return;
 
   const user = await verifyFirebaseRequest(req, res);
   if (!user) return;
 
-  if (!user.emailVerified) {
-    res.status(403).json({ ok: false, error: 'ভেরিফাইড অ্যাকাউন্ট প্রয়োজন।' });
+  if (!(await isVerifiedStaff(user))) {
+    res.status(403).json({
+      ok: false,
+      error: 'শুধুমাত্র অনুমোদিত অ্যাডমিন বা সাব-অ্যাডমিন SMS পাঠাতে পারবেন।',
+    });
+    return;
+  }
+
+  if (req.body && hasInjectionKey(req.body)) {
+    res.status(400).json({ ok: false, error: 'সন্দেহজনক পে-লোড কী ব্লক করা হয়েছে।' });
     return;
   }
 
   const rawRecipients = Array.isArray(req.body?.recipients) ? req.body.recipients : [];
-  const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+  const message = stripControlChars(req.body?.message, 500);
 
   if (!message || message.length > 500) {
     res.status(400).json({ ok: false, error: 'SMS বার্তা ১ থেকে ৫০০ অক্ষরের মধ্যে হতে হবে।' });
@@ -39,7 +54,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     if (PHONE_REGEX.test(p)) {
       validRecipients.push({
         phone: p,
-        name: typeof rec?.name === 'string' ? rec.name.slice(0, 100) : undefined,
+        name: typeof rec?.name === 'string' ? stripControlChars(rec.name, 100) : undefined,
       });
     }
   }

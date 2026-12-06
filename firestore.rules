@@ -661,6 +661,27 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidPushToken(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'ownerEmail', 'role', 'token', 'platform', 'vapidKeyPrefix', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'ownerEmail', 'role', 'ward', 'nidNumber',
+          'token', 'platform', 'vapidKeyPrefix', 'userAgent', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 160
+        && data.role in ['admin', 'sub_admin', 'citizen']
+        && (!data.keys().hasAny(['ward']) || (data.ward is string && data.ward.size() <= 80))
+        && (!data.keys().hasAny(['nidNumber']) || (data.nidNumber is string && (data.nidNumber == '' || isValidNid(data.nidNumber))))
+        && data.token is string && data.token.size() >= 20 && data.token.size() <= 512
+        && data.platform in ['web', 'web_pwa']
+        && data.vapidKeyPrefix is string && data.vapidKeyPrefix.size() >= 8 && data.vapidKeyPrefix.size() <= 32
+        && (!data.keys().hasAny(['userAgent']) || (data.userAgent is string && data.userAgent.size() <= 180))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ---------------------------------------------------------
     // Collection Match Blocks
     // ---------------------------------------------------------
@@ -1167,6 +1188,55 @@ service cloud.firestore {
         && incoming().actorEmail == userEmail()
         && incoming().createdAt == request.time;
       allow update, delete: if false;
+    }
+
+    match /pushTokens/{tokenId} {
+      allow get: if isVerifiedUser() && isValidId(tokenId) && (
+        isAdmin()
+        || resource.data.ownerUid == request.auth.uid
+        || resource.data.ownerEmail == userEmail()
+      );
+      allow list: if isVerifiedUser() && (
+        isAdmin()
+        || resource.data.ownerUid == request.auth.uid
+        || resource.data.ownerEmail == userEmail()
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(tokenId)
+        && isValidPushToken(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().ownerEmail == userEmail()
+        && (
+          incoming().role == 'citizen'
+          || (incoming().role == 'sub_admin' && isSubAdmin())
+          || (incoming().role == 'admin' && isAdmin())
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(tokenId)
+        && isValidPushToken(incoming())
+        && existing().ownerUid == request.auth.uid
+        && existing().ownerEmail == userEmail()
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().ownerEmail == existing().ownerEmail
+        && incoming().createdAt == existing().createdAt
+        && (
+          incoming().role == 'citizen'
+          || (incoming().role == 'sub_admin' && isSubAdmin())
+          || (incoming().role == 'admin' && isAdmin())
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'role', 'ward', 'nidNumber', 'token', 'platform', 'vapidKeyPrefix', 'userAgent', 'updatedAt'
+        ])
+        && incoming().updatedAt == request.time;
+      allow delete: if isVerifiedUser()
+        && isValidId(tokenId)
+        && (
+          isAdmin()
+          || resource.data.ownerUid == request.auth.uid
+          || resource.data.ownerEmail == userEmail()
+        );
     }
   }
 }

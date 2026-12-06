@@ -14,11 +14,16 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+export const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Scoped public Firebase Cloud Messaging (Web Push certificate) VAPID key pair
+export const FIREBASE_VAPID_KEY =
+  ((import.meta.env.VITE_FIREBASE_VAPID_KEY as string | undefined) || '').trim() ||
+  'BEUQajZShE-VxeOO8hG2IMucCdfOO9cn6H1Z1HuMdxSzJAGkPuFi5eTMtZT6Xi502UaxmuEZ2016VMaVoxFG_eM';
 
 export enum OperationType {
   CREATE = 'create',

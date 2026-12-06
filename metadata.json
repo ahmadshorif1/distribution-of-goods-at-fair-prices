@@ -1,6 +1,6 @@
 {
   "name": "জনসেবা রেশন - ন্যায্য মূল্যে পণ্য বিতরণ ও স্মার্ট কার্ড",
   "description": "এনআইডি ভিত্তিক ডিজিটাল স্মার্ট কার্ড, কিউআর কোড উপস্থিতি যাচাইকরণ এবং ন্যায্য মূল্যে পণ্য বিতরণ ব্যবস্থাপনা PWA অ্যাপ্লিকেশন।",
-  "requestFramePermissions": ["camera"],
+  "requestFramePermissions": ["camera", "microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

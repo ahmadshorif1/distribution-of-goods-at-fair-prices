@@ -1,16 +1,28 @@
 import crypto from 'node:crypto';
 import {
   PHONE_REGEX,
+  applyApiSecurityHeaders,
   dispatchSmsViaGateway,
+  hasInjectionKey,
   signOtpChallenge,
   verifyFirebaseRequest,
+  verifySameOriginRequest,
   type ApiRequest,
   type ApiResponse,
 } from '../_lib/shared';
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
+  applyApiSecurityHeaders(res);
+
   if (req.method !== 'POST') {
     res.status(405).json({ ok: false, error: 'Method Not Allowed' });
+    return;
+  }
+
+  if (!verifySameOriginRequest(req, res)) return;
+
+  if (hasInjectionKey(req.body)) {
+    res.status(400).json({ ok: false, error: 'অবৈধ ইনপুট কাঠামো শনাক্ত হয়েছে।' });
     return;
   }
 

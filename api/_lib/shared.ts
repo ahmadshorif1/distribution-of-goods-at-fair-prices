@@ -3,6 +3,21 @@ import firebaseConfig from '../../firebase-applet-config.json';
 
 export const PHONE_REGEX = /^01[0-9]{9}$/;
 export const OTP_REGEX = /^[0-9]{6}$/;
+export const DATE_REGEX = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+export const BOOTSTRAPPED_ADMIN_EMAIL = 'ahmadshorif00001@gmail.com';
+
+const CONTROL_CHARS_REGEX = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+const FORBIDDEN_OBJ_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export const ALLOWED_BEN_STATUS = new Set(['pending', 'approved', 'rejected', 'suspended']);
+export const ALLOWED_COLLECTED_BY = new Set(['beneficiary', 'nominee']);
+export const ALLOWED_EXPENSE_CATEGORY = new Set([
+  'procurement',
+  'transport',
+  'salary',
+  'utility',
+  'other',
+]);
 
 export const SUPABASE_URL =
   process.env.SUPABASE_URL ||
@@ -15,12 +30,9 @@ export const SUPABASE_PUBLISHABLE_KEY =
   process.env.VITE_SUPABASE_ANON_KEY ||
   'sb_publishable_IloCw_AAjmro6HNqFuXp4g_evCB5wbB';
 
+// Use explicit env var in production, falling back to unpredictable cryptographically random runtime bytes
 const OTP_HMAC_SECRET =
-  process.env.OTP_HMAC_SECRET ||
-  crypto
-    .createHash('sha256')
-    .update(`${firebaseConfig.projectId || 'tcb-bd'}:${firebaseConfig.appId || 'app'}:otp-secret`)
-    .digest('hex');
+  (process.env.OTP_HMAC_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
 
 export interface ApiRequest {
   method?: string;
@@ -38,24 +50,101 @@ export interface VerifiedFirebaseUser {
   uid: string;
   email: string;
   emailVerified: boolean;
+  idToken: string;
+}
+
+export function applyApiSecurityHeaders(res: ApiResponse): void {
+  res.setHeader?.('X-Content-Type-Options', 'nosniff');
+  res.setHeader?.('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader?.('Cache-Control', 'no-store');
+  res.setHeader?.('Pragma', 'no-cache');
+}
+
+export function verifySameOriginRequest(req: ApiRequest, res: ApiResponse): boolean {
+  const rawOrigin = req.headers.origin;
+  const originHeader = (Array.isArray(rawOrigin) ? rawOrigin[0] : rawOrigin || '').trim();
+  if (!originHeader) return true;
+  try {
+    const originHost = new URL(originHeader).host.toLowerCase();
+    const rawHost = req.headers['x-forwarded-host'] || req.headers.host;
+    const reqHost = (Array.isArray(rawHost) ? rawHost[0] : rawHost || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const envAppHost = (() => {
+      const raw = (process.env.APP_URL || '').trim();
+      if (!raw || raw === 'MY_APP_URL') return '';
+      try {
+        return new URL(raw).host.toLowerCase();
+      } catch {
+        return '';
+      }
+    })();
+    if (originHost && reqHost && originHost !== reqHost && originHost !== envAppHost) {
+      res.status(403).json({ ok: false, error: 'অননুমোদিত ক্রস-অরিজিন অনুরোধ ব্লক করা হয়েছে।' });
+      return false;
+    }
+    return true;
+  } catch {
+    res.status(403).json({ ok: false, error: 'অবৈধ Origin হেডার।' });
+    return false;
+  }
+}
+
+export function stripControlChars(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(CONTROL_CHARS_REGEX, '').trim().slice(0, maxLen);
+}
+
+export function hasInjectionKey(value: unknown, depth = 0): boolean {
+  if (depth > 12) return true;
+  if (!value || typeof value !== 'object') return false;
+  if (Array.isArray(value)) {
+    return value.some((item) => hasInjectionKey(item, depth + 1));
+  }
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (FORBIDDEN_OBJ_KEYS.has(k)) return true;
+    if (k.startsWith('$') && /^\$[a-zA-Z0-9_]+$/.test(k)) return true;
+    if (hasInjectionKey(v, depth + 1)) return true;
+  }
+  return false;
 }
 
 export function isSafeExternalWebhookUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    if (parsed.username || parsed.password) {
       return false;
     }
-    const host = parsed.hostname.toLowerCase();
+    if (parsed.protocol !== 'https:') {
+      return false;
+    }
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
     if (
+      !host ||
       host === 'localhost' ||
       host === '127.0.0.1' ||
       host === '::1' ||
       host === '0.0.0.0' ||
+      host === 'metadata.google.internal' ||
+      host === 'metadata' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host.endsWith('.localhost') ||
       host.startsWith('10.') ||
+      host.startsWith('127.') ||
       host.startsWith('192.168.') ||
       host.startsWith('169.254.') ||
-      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+      host.startsWith('100.64.') ||
+      host.startsWith('fe80:') ||
+      host.startsWith('fc00:') ||
+      host.startsWith('fd') ||
+      host.startsWith('::ffff:127.') ||
+      host.startsWith('::ffff:10.') ||
+      host.startsWith('::ffff:192.168.') ||
+      host.startsWith('::ffff:169.254.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+      /^(?:\d+|0x[0-9a-f]+)$/i.test(host)
     ) {
       return false;
     }
@@ -92,6 +181,9 @@ export function verifyOtpChallenge(
   phone: string,
   code: string
 ): { ok: boolean; error?: string } {
+  if (!token || token.length > 2048) {
+    return { ok: false, error: 'অবৈধ OTP টোকেন।' };
+  }
   const parts = token.split('.');
   if (parts.length !== 2) {
     return { ok: false, error: 'অবৈধ OTP টোকেন।' };
@@ -132,10 +224,46 @@ export function verifyOtpChallenge(
   }
 }
 
+async function fetchFirestoreDocRaw(
+  docPath: string,
+  idToken: string
+): Promise<{ status: number; fields?: Record<string, { booleanValue?: boolean }> }> {
+  const projectId = firebaseConfig.projectId || '';
+  const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+  if (!projectId) return { status: 500 };
+  const safePath = docPath
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents/${safePath}`;
+  const resp = await fetch(url, {
+    headers: { Authorization: `Bearer ${idToken}` },
+  });
+  if (!resp.ok) return { status: resp.status };
+  const json = (await resp.json()) as { fields?: Record<string, { booleanValue?: boolean }> };
+  return { status: 200, fields: json.fields };
+}
+
+export async function isVerifiedAdmin(user: VerifiedFirebaseUser): Promise<boolean> {
+  if (!user.emailVerified || !user.email) return false;
+  const email = user.email.toLowerCase();
+  if (email === BOOTSTRAPPED_ADMIN_EMAIL) return true;
+  const doc = await fetchFirestoreDocRaw(`admins/${email}`, user.idToken);
+  return doc.status === 200 && Boolean(doc.fields);
+}
+
+export async function isVerifiedStaff(user: VerifiedFirebaseUser): Promise<boolean> {
+  if (await isVerifiedAdmin(user)) return true;
+  if (!user.emailVerified || !user.email) return false;
+  const doc = await fetchFirestoreDocRaw(`subAdmins/${user.email.toLowerCase()}`, user.idToken);
+  return doc.status === 200 && Boolean(doc.fields) && doc.fields?.isSuspended?.booleanValue !== true;
+}
+
 export async function verifyFirebaseRequest(
   req: ApiRequest,
   res: ApiResponse
 ): Promise<VerifiedFirebaseUser | null> {
+  applyApiSecurityHeaders(res);
   const rawAuth = req.headers.authorization;
   const authHeader = Array.isArray(rawAuth) ? rawAuth[0] || '' : rawAuth || '';
   const match = authHeader.match(/^Bearer\s+(.+)$/i);
@@ -176,6 +304,7 @@ export async function verifyFirebaseRequest(
       uid: user.localId,
       email: user.email.toLowerCase(),
       emailVerified: Boolean(user.emailVerified),
+      idToken,
     };
   } catch {
     res.status(401).json({ ok: false, error: 'টোকেন যাচাই করতে ব্যর্থ।' });
@@ -223,12 +352,20 @@ export function hashCitizenPassword(password: string): string {
 }
 
 export function verifyCitizenPassword(password: string, storedHash: string): boolean {
+  if (!password || password.length > 128 || !storedHash || storedHash.length > 300) {
+    return false;
+  }
   const parts = storedHash.split('$');
   if (parts.length !== 3 || parts[0] !== 'scrypt') {
     return false;
   }
   const [, salt, expectedHex] = parts;
-  if (!salt || !expectedHex || !/^[a-f0-9]+$/i.test(salt) || !/^[a-f0-9]+$/i.test(expectedHex)) {
+  if (
+    salt.length !== 32 ||
+    expectedHex.length !== 128 ||
+    !/^[a-f0-9]+$/i.test(salt) ||
+    !/^[a-f0-9]+$/i.test(expectedHex)
+  ) {
     return false;
   }
   try {

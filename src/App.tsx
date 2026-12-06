@@ -60,6 +60,10 @@ import {
   normalizeEmail,
 } from './utils/helpers';
 import { hashPasswordOnServer, verifyPasswordOnServer } from './services/gateway';
+import {
+  registerFcmPushToken,
+  subscribeForegroundFcmMessages,
+} from './services/fcmPushService';
 import { mergeAuditLogs, readLocalAuditLogs, recordAuditLog } from './services/auditService';
 import { mergeBackupHistory, readLocalBackupHistory } from './services/backupService';
 import { mergeFraudAlerts, readLocalFraudAlerts } from './services/fraudDetectionService';
@@ -95,6 +99,7 @@ import {
   VisitLandingPage,
   type CitizenAuthPayload,
 } from './components/VisitLandingPage';
+import { syncDynamicSeoMeta } from './utils/seo';
 
 function normalizePhoneInput(raw: string): string {
   return normalizeBdPhone(raw);
@@ -1748,6 +1753,59 @@ export default function App() {
     void localAuditTick;
     return mergeAuditLogs(firestoreAuditLogs, readLocalAuditLogs());
   }, [firestoreAuditLogs, localAuditTick]);
+
+  // Keep Firebase Cloud Messaging (Web Push VAPID) token synced for signed-in users with push granted
+  useEffect(() => {
+    if (!user?.uid || !user.email || !user.emailVerified) return;
+    if (role !== 'admin' && role !== 'sub_admin' && role !== 'citizen') return;
+
+    const unsubscribeForeground = subscribeForegroundFcmMessages();
+
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+      const ward =
+        role === 'sub_admin'
+          ? subAdminProfile?.assignedWard
+          : role === 'citizen'
+            ? citizenBeneficiary?.ward
+            : undefined;
+      const nid = role === 'citizen' ? citizenBeneficiary?.nidNumber : undefined;
+      void registerFcmPushToken({
+        uid: user.uid,
+        email: normalizeEmail(user.email),
+        role,
+        ward,
+        nidNumber: nid,
+        requestPermissionIfDefault: false,
+      });
+    }
+
+    return () => {
+      unsubscribeForeground();
+    };
+  }, [
+    user?.uid,
+    user?.email,
+    user?.emailVerified,
+    role,
+    subAdminProfile?.assignedWard,
+    citizenBeneficiary?.ward,
+    citizenBeneficiary?.nidNumber,
+  ]);
+
+  // Keep Google SEO meta tags, canonical URL, OpenGraph cards & private portal noindex synchronized
+  useEffect(() => {
+    if (!user) {
+      syncDynamicSeoMeta('public', settings.brandName);
+      return;
+    }
+    if (role === 'citizen' || (role === 'admin' && previewCitizen)) {
+      syncDynamicSeoMeta('citizen', settings.brandName);
+    } else if (role === 'sub_admin' || (role === 'admin' && previewSubAdmin)) {
+      syncDynamicSeoMeta('sub_admin', settings.brandName);
+    } else {
+      syncDynamicSeoMeta('admin', settings.brandName);
+    }
+  }, [user, role, previewCitizen, previewSubAdmin, settings.brandName]);
 
   const handleLogout = async () => {
     if (user?.email && (role === 'admin' || role === 'sub_admin')) {

@@ -1295,6 +1295,25 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["idempotencyKey", "recordId", "scheduleId", "scheduleTitle", "distributionDate", "maskedNid", "cardNumber", "beneficiaryName", "outcome", "serverVerified", "actorEmail", "queuedAtIso", "syncedAtIso", "createdAt"]
+    },
+    "PushToken": {
+      "title": "PushToken",
+      "description": "Firebase Cloud Messaging (Web Push VAPID) device registration token owned by a verified user.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "role": { "type": "string", "enum": ["admin", "sub_admin", "citizen"] },
+        "ward": { "type": "string", "maxLength": 80 },
+        "nidNumber": { "type": "string", "pattern": "^(|[0-9]{10,17})$", "maxLength": 17 },
+        "token": { "type": "string", "minLength": 20, "maxLength": 512 },
+        "platform": { "type": "string", "enum": ["web", "web_pwa"] },
+        "vapidKeyPrefix": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "userAgent": { "type": "string", "maxLength": 180 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "ownerEmail", "role", "token", "platform", "vapidKeyPrefix", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1377,6 +1396,10 @@
     "/offlineSyncRecords/{syncId}": {
       "schema": { "$ref": "#/entities/OfflineSyncRecord" },
       "description": "Immutable offline QR queue synchronization history keyed by unique idempotency key."
+    },
+    "/pushTokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/PushToken" },
+      "description": "Per-device FCM Web Push registration tokens owned by authenticated users."
     }
   }
 }
