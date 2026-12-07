@@ -129,7 +129,23 @@ export function warmUpGooglePopupAuth(): void {
 warmUpGooglePopupAuth();
 
 export async function signInWithGoogle() {
-  return signInWithPopup(auth, googleProvider);
+  try {
+    return await signInWithPopup(auth, googleProvider);
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    if (
+      code === 'auth/internal-error' ||
+      code === 'auth/popup-blocked' ||
+      code === 'auth/cancelled-popup-request' ||
+      code === 'auth/unauthorized-domain'
+    ) {
+      return signInWithGoogleRedirect();
+    }
+    throw err;
+  }
 }
 
 export async function signInWithGoogleRedirect() {
