@@ -400,7 +400,8 @@ export const AdminProfileModal: React.FC<AdminProfileModalProps> = ({
 
       // Sync NID name, NID number, phone & server-hashed password to /citizenAccounts/{email}
       try {
-        const hashRes = await hashPasswordOnServer(cleanPhone);
+        const currentToken = await auth.currentUser?.getIdToken();
+        const hashRes = await hashPasswordOnServer(cleanPhone, currentToken);
         if (hashRes.ok && hashRes.passwordHash) {
           const accRef = doc(db, 'citizenAccounts', staffEmail);
           const accSnap = await getDoc(accRef);

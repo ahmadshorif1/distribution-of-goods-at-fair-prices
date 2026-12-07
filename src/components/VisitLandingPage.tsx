@@ -41,6 +41,7 @@ interface VisitLandingPageProps {
   authMode: 'signup' | 'login';
   onAuthModeChange: (mode: 'signup' | 'login') => void;
   onCitizenFormAuth: (payload: CitizenAuthPayload) => Promise<void>;
+  onGoogleVerifiedFormLogin?: (payload: CitizenAuthPayload) => Promise<void>;
   onDirectGoogleLogin: () => void;
   onRedirectLogin?: () => void;
   googleLoading?: boolean;
@@ -109,6 +110,7 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
   authMode,
   onAuthModeChange,
   onCitizenFormAuth,
+  onGoogleVerifiedFormLogin,
   onDirectGoogleLogin,
   onRedirectLogin,
   googleLoading = false,
@@ -262,6 +264,12 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
   );
   const showAlreadyExistsQuickLogin = Boolean(
     combinedCardError && combinedCardError.includes('ইতিমধ্যে একটি অ্যাকাউন্ট তৈরি করা আছে')
+  );
+  const showGoogleVerifyFormLogin = Boolean(
+    authMode === 'login' &&
+      onGoogleVerifiedFormLogin &&
+      combinedCardError &&
+      (combinedCardError.includes('Google যাচাই') || combinedCardError.includes('Google-যুক্ত'))
   );
 
   const activePreview = activeNav !== 'home' ? NAV_PREVIEWS[activeNav] : null;
@@ -630,6 +638,24 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
                     </button>
                   )}
 
+                  {showGoogleVerifyFormLogin && onGoogleVerifiedFormLogin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLocalError(null);
+                        onDismissAuthError?.();
+                        const payload = buildValidatedPayload('login');
+                        if (payload) {
+                          void onGoogleVerifiedFormLogin(payload);
+                        }
+                      }}
+                      disabled={isBusy}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/50 bg-emerald-950/80 px-3 py-1.5 text-[11px] font-bold text-emerald-200 hover:bg-emerald-900/80 transition-colors cursor-pointer"
+                    >
+                      এই তথ্য দিয়ে Google যাচাই করে Login করুন →
+                    </button>
+                  )}
+
                   {showProviderEnableQuickGoogle && (
                     <button
                       type="button"
@@ -801,8 +827,10 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
                       className="w-full rounded-2xl border border-cyan-500/30 bg-[#030b22]/90 pl-19 pr-3.5 py-2.5 text-sm text-white placeholder-slate-400 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/30 font-mono"
                     />
                   </div>
-                  <p className="mt-1 text-[10px] text-slate-400">
-                    আলাদা পাসওয়ার্ড বা SMS OTP লাগবে না — আপনার মোবাইল নম্বরটিই পাসওয়ার্ড।
+                  <p className="mt-1 text-[10px] text-slate-400 leading-relaxed">
+                    {authMode === 'login'
+                      ? 'আলাদা পাসওয়ার্ড বা SMS OTP লাগবে না — মোবাইল নম্বরই পাসওয়ার্ড। অ্যাডমিন, সাব-অ্যাডমিন ও Google-যুক্ত অ্যাকাউন্টে নিরাপত্তার জন্য Google যাচাই হবে।'
+                      : 'আলাদা পাসওয়ার্ড বা SMS OTP লাগবে না — আপনার মোবাইল নম্বরটিই পাসওয়ার্ড।'}
                   </p>
                 </div>
 

@@ -18,11 +18,13 @@ import {
   auth,
   buildCitizenNidEmail,
   db,
+  extractFirebaseErrorCode,
   formatCitizenPasswordAuthError,
   getUserIdentityKey,
   getVerifiedBdPhone,
   handleFirestoreError,
   isCitizenNidAccountKey,
+  isPhoneOnlyAccountKey,
   isVerifiedAuthUser,
   loginWithNidAndPhone,
   OperationType,
@@ -141,6 +143,78 @@ function writeLocalCitizenAccount(email: string, account: CitizenAccount): void 
   } catch {
     // ignore storage quota errors
   }
+}
+
+function writeLocalSubAdminNid(email: string, nidNumber?: string): void {
+  if (!email || !nidNumber) return;
+  const digits = normalizeDigits(nidNumber).replace(/[^\d]/g, '').trim();
+  if (!digits) return;
+  try {
+    localStorage.setItem(`tcb_subadmin_nid_${email.toLowerCase()}`, digits);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/**
+ * Checks whether an NID matches a Google-linked account (Admin, Sub-Admin, or Google-registered
+ * citizen) so Google OAuth verification can be invoked synchronously inside the click gesture
+ * without triggering strict browser popup blockers. Never grants access on its own — full
+ * Google OAuth + Firestore role & profile verification still run inside onAuthStateChanged.
+ */
+function isKnownGoogleLinkedNid(cleanNid: string): boolean {
+  if (!cleanNid) return false;
+  let hasBootstrappedOverride = false;
+  try {
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      if (key.startsWith('tcb_admin_profile_')) {
+        const emailSuffix = key.slice('tcb_admin_profile_'.length).toLowerCase();
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        try {
+          const parsed = JSON.parse(raw) as {
+            profile?: { nidNumber?: string };
+            nidNumber?: string;
+          };
+          const cachedNid = normalizeDigits(parsed?.profile?.nidNumber || parsed?.nidNumber || '')
+            .replace(/[^\d]/g, '')
+            .trim();
+          if (emailSuffix === BOOTSTRAPPED_ADMIN_EMAIL && cachedNid) {
+            hasBootstrappedOverride = true;
+          }
+          if (cachedNid && cachedNid === cleanNid) return true;
+        } catch {
+          // ignore malformed cache entry
+        }
+      } else if (key.startsWith('tcb_subadmin_nid_')) {
+        const cachedNid = normalizeDigits(localStorage.getItem(key) || '')
+          .replace(/[^\d]/g, '')
+          .trim();
+        if (cachedNid && cachedNid === cleanNid) return true;
+      } else if (key.startsWith('tcb_citizen_account_')) {
+        const emailSuffix = key.slice('tcb_citizen_account_'.length).toLowerCase();
+        if (isCitizenNidAccountKey(emailSuffix) || isPhoneOnlyAccountKey(emailSuffix)) {
+          continue;
+        }
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        try {
+          const parsed = JSON.parse(raw) as { nidNumber?: string };
+          const cachedNid = normalizeDigits(parsed?.nidNumber || '')
+            .replace(/[^\d]/g, '')
+            .trim();
+          if (cachedNid && cachedNid === cleanNid) return true;
+        } catch {
+          // ignore malformed cache entry
+        }
+      }
+    }
+  } catch {
+    // ignore storage access errors
+  }
+  return !hasBootstrappedOverride && cleanNid === BOOTSTRAPPED_ADMIN_PROFILE.nidNumber;
 }
 
 export default function App() {
@@ -427,6 +501,7 @@ export default function App() {
                 ...(data.permissions || {}),
               },
             };
+            writeLocalSubAdminNid(email, resolvedSubAdmin.nidNumber);
           }
         }
 
@@ -466,15 +541,18 @@ export default function App() {
                 }
               }
               if (existingStaffAcc?.passwordHash) {
+                const staffVerifyToken = await firebaseUser.getIdToken();
                 const check = await verifyPasswordOnServer(
                   rawPassword,
-                  existingStaffAcc.passwordHash
+                  existingStaffAcc.passwordHash,
+                  staffVerifyToken
                 );
                 if (check.ok && check.valid) return true;
                 if (normalizedPwd !== rawPassword) {
                   const checkNorm = await verifyPasswordOnServer(
                     normalizedPwd,
-                    existingStaffAcc.passwordHash
+                    existingStaffAcc.passwordHash,
+                    staffVerifyToken
                   );
                   if (checkNorm.ok && checkNorm.valid) return true;
                 }
@@ -562,7 +640,8 @@ export default function App() {
               pendingStaffAuth.intent === 'signup' || !existingStaffAcc?.passwordHash;
             let staffPasswordHash = existingStaffAcc?.passwordHash || '';
             if (shouldHashStaffPwd) {
-              const hashRes = await hashPasswordOnServer(rawPassword);
+              const staffHashToken = await firebaseUser.getIdToken();
+              const hashRes = await hashPasswordOnServer(rawPassword, staffHashToken);
               if (hashRes.ok && hashRes.passwordHash) {
                 staffPasswordHash = hashRes.passwordHash;
               }
@@ -1920,7 +1999,10 @@ export default function App() {
     setLocalAuditTick((t) => t + 1);
   };
 
-  // Simple standalone Citizen Sign Up / Login using NID + Mobile Number as password (NO Google, NO SMS OTP)
+  // Standalone Citizen Sign Up / Login using NID + Mobile Number as password.
+  // For Login: if the NID belongs to a Google-linked account (Admin, Sub-Admin, or Google-registered
+  // citizen), securely verifies their Google OAuth session while still validating the entered
+  // NID Name, NID Number, and Mobile Number against their Firestore profile in onAuthStateChanged.
   const handleCitizenFormAuth = async (payload: CitizenAuthPayload): Promise<void> => {
     if (authLoading || formLoading) return;
     setAuthError(null);
@@ -1929,12 +2011,85 @@ export default function App() {
     try {
       if (payload.intent === 'signup') {
         await signUpWithNidAndPhone(payload.nidNumber, payload.phone, payload.nidName);
-      } else {
-        await loginWithNidAndPhone(payload.nidNumber, payload.phone);
+        return;
+      }
+
+      const cleanNid = normalizeDigits(payload.nidNumber).replace(/[^\d]/g, '').trim();
+      const cleanPhone = normalizePhoneInput(payload.phone);
+
+      if (isKnownGoogleLinkedNid(cleanNid)) {
+        try {
+          await signInWithGoogle();
+          return;
+        } catch (googleErr: unknown) {
+          pendingCitizenAuthRef.current = null;
+          const gCode = extractFirebaseErrorCode(googleErr);
+          if (gCode === 'auth/popup-closed-by-user' || gCode === 'auth/cancelled-popup-request') {
+            setAuthError(
+              'অ্যাডমিন / সাব-অ্যাডমিন ও Google-যুক্ত অ্যাকাউন্টে NID ও মোবাইল নম্বর দিয়ে লগইন করতে Google যাচাই প্রয়োজন। নিচের বাটনে ক্লিক করে Google যাচাই সম্পন্ন করুন।'
+            );
+          } else if (gCode === 'auth/popup-blocked') {
+            setAuthError(
+              'ব্রাউজার Google যাচাই পপ-আপ ব্লক করেছে। পপ-আপ অনুমতি দিয়ে নিচের বাটন থেকে পুনরায় চেষ্টা করুন।'
+            );
+          } else {
+            setAuthError(formatAuthError(googleErr));
+          }
+          return;
+        }
+      }
+
+      try {
+        await loginWithNidAndPhone(cleanNid, cleanPhone);
+      } catch (err: unknown) {
+        const code = extractFirebaseErrorCode(err);
+        const maybeGoogleLinked =
+          code === 'auth/invalid-credential' ||
+          code === 'auth/user-not-found' ||
+          code === 'auth/wrong-password';
+
+        if (maybeGoogleLinked) {
+          try {
+            await signInWithGoogle();
+            return;
+          } catch (googleErr: unknown) {
+            pendingCitizenAuthRef.current = null;
+            const gCode = extractFirebaseErrorCode(googleErr);
+            if (gCode === 'auth/popup-blocked') {
+              setAuthError(
+                'অ্যাডমিন, সাব-অ্যাডমিন বা Google-যুক্ত অ্যাকাউন্টের জন্য Google যাচাই পপ-আপ ব্লক হয়েছে। নিচের বাটনে ক্লিক করে আপনার দেওয়া NID ও মোবাইল নম্বরসহ Google যাচাই করুন।'
+              );
+            } else {
+              setAuthError(
+                'NID নম্বর অথবা মোবাইল নম্বর (পাসওয়ার্ড) সঠিক নয়, অথবা এটি একটি Google-যুক্ত (অ্যাডমিন/সাব-অ্যাডমিন/নাগরিক) অ্যাকাউন্ট। Google-যুক্ত হলে নিচের বাটন থেকে Google যাচাই করে লগইন করুন; নতুন হলে Sign Up ট্যাবে নিবন্ধন করুন।'
+              );
+            }
+            return;
+          }
+        }
+
+        pendingCitizenAuthRef.current = null;
+        setAuthError(formatCitizenPasswordAuthError(err, payload.intent));
       }
     } catch (err: unknown) {
       pendingCitizenAuthRef.current = null;
       setAuthError(formatCitizenPasswordAuthError(err, payload.intent));
+    } finally {
+      setFormLoading(false);
+    }
+  };
+
+  // Synchronous one-click Google verification with entered Name + NID + Mobile Number (popup-blocker safe)
+  const handleGoogleVerifiedFormLogin = async (payload: CitizenAuthPayload): Promise<void> => {
+    if (authLoading || formLoading) return;
+    setAuthError(null);
+    setFormLoading(true);
+    pendingCitizenAuthRef.current = { ...payload, intent: 'login' };
+    try {
+      await signInWithGoogle();
+    } catch (err: unknown) {
+      pendingCitizenAuthRef.current = null;
+      setAuthError(formatAuthError(err));
     } finally {
       setFormLoading(false);
     }
@@ -2405,6 +2560,7 @@ export default function App() {
         authMode={authCardMode}
         onAuthModeChange={setAuthCardMode}
         onCitizenFormAuth={handleCitizenFormAuth}
+        onGoogleVerifiedFormLogin={handleGoogleVerifiedFormLogin}
         onDirectGoogleLogin={handleDirectGoogleLogin}
         onRedirectLogin={handleRedirectLogin}
         googleLoading={authLoading}
