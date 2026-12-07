@@ -315,18 +315,28 @@ async function requireFirebaseAuth(
       return;
     }
     const data = (await verifyRes.json()) as {
-      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
+      users?: Array<{
+        localId?: string;
+        email?: string;
+        emailVerified?: boolean;
+        phoneNumber?: string;
+      }>;
     };
     const user = data.users?.[0];
-    if (!user?.localId || !user?.email) {
+    const rawEmail = typeof user?.email === 'string' ? user.email.trim().toLowerCase() : '';
+    const rawPhone = typeof user?.phoneNumber === 'string' ? user.phoneNumber.trim() : '';
+    const validBdPhone = /^\+8801[0-9]{9}$/.test(rawPhone) ? rawPhone.slice(3, 14) : '';
+    const hasVerifiedEmail = Boolean(rawEmail && user?.emailVerified);
+    const isSyntheticCitizenEmail = /^nid_[0-9]{10,17}@citizen\.jonosheba\.local$/.test(rawEmail);
+    if (!user?.localId || (!hasVerifiedEmail && !isSyntheticCitizenEmail && !validBdPhone)) {
       res.status(401).json({ ok: false, error: 'ব্যবহারকারী যাচাই করা যায়নি।' });
       return;
     }
     req.authToken = idToken;
     req.authUser = {
       uid: user.localId,
-      email: user.email.toLowerCase(),
-      emailVerified: Boolean(user.emailVerified),
+      email: rawEmail || `phone_${validBdPhone}@phone.jonosheba.local`,
+      emailVerified: hasVerifiedEmail,
     };
     next();
   } catch {
@@ -387,18 +397,18 @@ async function startServer() {
     next(err);
   });
 
-  // Defensive security headers (preserves AI Studio iframe embedding, Firebase Auth popups, camera & mic)
+  // Defensive security headers (preserves AI Studio iframe embedding, Firebase Auth popups, Phone reCAPTCHA, camera & mic)
   const cspPolicy = [
     "default-src 'self'",
     "object-src 'none'",
     "base-uri 'self'",
-    "form-action 'self'",
-    "script-src 'self' 'unsafe-inline' https://apis.google.com https://accounts.google.com https://www.gstatic.com https://*.firebaseapp.com",
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "form-action 'self' https://accounts.google.com https://tcb-bd.firebaseapp.com",
+    "script-src 'self' 'unsafe-inline' https://apis.google.com https://accounts.google.com https://www.google.com https://www.gstatic.com https://ssl.gstatic.com https://*.firebaseapp.com https://*.web.app https://www.googletagmanager.com",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com",
     "font-src 'self' data: https://fonts.gstatic.com",
-    "img-src 'self' data: blob: https://*.googleusercontent.com https://*.googleapis.com https://www.gstatic.com",
-    "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.supabase.co https://fcmregistrations.googleapis.com https://firebaseinstallations.googleapis.com",
-    "frame-src 'self' https://accounts.google.com https://tcb-bd.firebaseapp.com https://*.firebaseapp.com",
+    "img-src 'self' data: blob: https://*.googleusercontent.com https://*.googleapis.com https://www.gstatic.com https://www.google.com https://ssl.gstatic.com",
+    "connect-src 'self' https://*.googleapis.com https://apis.google.com https://accounts.google.com https://www.google.com https://www.gstatic.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebaseapp.com https://*.web.app https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.supabase.co https://fcmregistrations.googleapis.com https://firebaseinstallations.googleapis.com",
+    "frame-src 'self' https://accounts.google.com https://tcb-bd.firebaseapp.com https://*.firebaseapp.com https://tcb-bd.web.app https://*.web.app https://www.google.com https://recaptcha.google.com https://*.recaptcha.net",
     "worker-src 'self' blob:",
     "media-src 'self' blob: mediastream:",
   ].join('; ');
@@ -408,6 +418,7 @@ async function startServer() {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('X-DNS-Prefetch-Control', 'off');
     res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     res.setHeader(
       'Permissions-Policy',
       'camera=(self), microphone=(self), geolocation=(), payment=(), usb=()'
@@ -415,7 +426,7 @@ async function startServer() {
     if (IS_PROD || req.headers['x-forwarded-proto'] === 'https') {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
-    if (IS_PROD) {
+    if (IS_PROD && !req.path.startsWith('/__/auth/')) {
       res.setHeader('Content-Security-Policy', cspPolicy);
     }
     next();

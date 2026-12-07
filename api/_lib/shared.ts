@@ -293,17 +293,27 @@ export async function verifyFirebaseRequest(
       return null;
     }
     const data = (await verifyRes.json()) as {
-      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
+      users?: Array<{
+        localId?: string;
+        email?: string;
+        emailVerified?: boolean;
+        phoneNumber?: string;
+      }>;
     };
     const user = data.users?.[0];
-    if (!user?.localId || !user?.email) {
+    const rawEmail = typeof user?.email === 'string' ? user.email.trim().toLowerCase() : '';
+    const rawPhone = typeof user?.phoneNumber === 'string' ? user.phoneNumber.trim() : '';
+    const validBdPhone = /^\+8801[0-9]{9}$/.test(rawPhone) ? rawPhone.slice(3, 14) : '';
+    const hasVerifiedEmail = Boolean(rawEmail && user?.emailVerified);
+    const isSyntheticCitizenEmail = /^nid_[0-9]{10,17}@citizen\.jonosheba\.local$/.test(rawEmail);
+    if (!user?.localId || (!hasVerifiedEmail && !isSyntheticCitizenEmail && !validBdPhone)) {
       res.status(401).json({ ok: false, error: 'ব্যবহারকারী যাচাই করা যায়নি।' });
       return null;
     }
     return {
       uid: user.localId,
-      email: user.email.toLowerCase(),
-      emailVerified: Boolean(user.emailVerified),
+      email: rawEmail || `phone_${validBdPhone}@phone.jonosheba.local`,
+      emailVerified: hasVerifiedEmail,
       idToken,
     };
   } catch {

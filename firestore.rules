@@ -23,15 +23,51 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerifiedUser() {
+    function hasVerifiedEmail() {
       return isSignedIn()
         && request.auth.token.email_verified == true
         && request.auth.token.email is string
+        && request.auth.token.email.size() >= 3
         && request.auth.token.email.size() <= 160;
     }
 
+    function hasCitizenPasswordAuth() {
+      return isSignedIn()
+        && request.auth.token.firebase.sign_in_provider == 'password'
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 38
+        && request.auth.token.email.size() <= 45
+        && request.auth.token.email.lower().matches('^nid_[0-9]{10,17}@citizen\\.jonosheba\\.local$');
+    }
+
+    function isOwnCitizenNid(nidNumber) {
+      return hasCitizenPasswordAuth()
+        && request.auth.token.email.lower() == 'nid_' + nidNumber + '@citizen.jonosheba.local';
+    }
+
+    function hasVerifiedPhone() {
+      return isSignedIn()
+        && request.auth.token.phone_number is string
+        && request.auth.token.phone_number.size() == 14
+        && request.auth.token.phone_number.matches('^\\+8801[0-9]{9}$');
+    }
+
+    function userPhone11() {
+      return hasVerifiedPhone() ? request.auth.token.phone_number[3:14] : '';
+    }
+
+    function isVerifiedUser() {
+      return hasVerifiedEmail() || hasCitizenPasswordAuth() || hasVerifiedPhone();
+    }
+
     function userEmail() {
-      return request.auth.token.email;
+      return hasVerifiedEmail()
+        ? request.auth.token.email.lower()
+        : (hasCitizenPasswordAuth()
+            ? request.auth.token.email.lower()
+            : (hasVerifiedPhone()
+                ? 'phone_' + request.auth.token.phone_number[3:14] + '@phone.jonosheba.local'
+                : ''));
     }
 
     function isValidId(id) {
@@ -47,16 +83,16 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerifiedUser() && userEmail() == 'ahmadshorif00001@gmail.com';
+      return hasVerifiedEmail() && userEmail() == 'ahmadshorif00001@gmail.com';
     }
 
     function isAdmin() {
       return isBootstrappedAdmin()
-        || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(userEmail())));
+        || (hasVerifiedEmail() && exists(/databases/$(database)/documents/admins/$(userEmail())));
     }
 
     function isSubAdmin() {
-      return isVerifiedUser()
+      return hasVerifiedEmail()
         && exists(/databases/$(database)/documents/subAdmins/$(userEmail()))
         && get(/databases/$(database)/documents/subAdmins/$(userEmail())).data.get('isSuspended', false) != true;
     }
@@ -431,13 +467,14 @@ service cloud.firestore {
           'ownerUid', 'ownerEmail', 'nidName', 'nidNumber', 'phone', 'passwordHash', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerUid', 'ownerEmail', 'nidName', 'nidNumber', 'phone', 'passwordHash', 'createdAt', 'updatedAt'
+          'ownerUid', 'ownerEmail', 'nidName', 'nidNumber', 'phone', 'phoneVerified', 'passwordHash', 'createdAt', 'updatedAt'
         ])
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
         && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 160
         && data.nidName is string && data.nidName.size() >= 2 && data.nidName.size() <= 100
         && isValidNid(data.nidNumber)
         && data.phone is string && data.phone.size() == 11 && data.phone.matches('^01[0-9]{9}$')
+        && (!data.keys().hasAny(['phoneVerified']) || data.phoneVerified is bool)
         && data.passwordHash is string && data.passwordHash.size() >= 20 && data.passwordHash.size() <= 220
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -795,11 +832,23 @@ service cloud.firestore {
         isStaff()
         || resource.data.ownerUid == request.auth.uid
         || resource.data.ownerEmail == userEmail()
+        || (
+          hasVerifiedPhone()
+          && resource.data.ownerUid == ''
+          && resource.data.ownerEmail == ''
+          && resource.data.phone == userPhone11()
+        )
       );
       allow list: if isVerifiedUser() && (
         isStaff()
         || resource.data.ownerUid == request.auth.uid
         || resource.data.ownerEmail == userEmail()
+        || (
+          hasVerifiedPhone()
+          && resource.data.ownerUid == ''
+          && resource.data.ownerEmail == ''
+          && resource.data.phone == userPhone11()
+        )
       );
       allow create: if isVerifiedUser()
         && isValidNid(nidNumber)
@@ -812,6 +861,7 @@ service cloud.firestore {
           || (
             incoming().ownerUid == request.auth.uid
             && incoming().ownerEmail == userEmail()
+            && (!hasCitizenPasswordAuth() || isOwnCitizenNid(nidNumber))
             && incoming().status == 'pending'
             && incoming().registeredBy == 'citizen'
           )
@@ -847,19 +897,20 @@ service cloud.firestore {
             && incoming().status == existing().status
             && (incoming().ownerUid == request.auth.uid || incoming().ownerUid == existing().ownerUid)
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'ownerUid', 'photoUrl', 'ward', 'center', 'nomineeName', 'nomineeRelation', 'nomineeNid', 'nomineePhone', 'updatedAt'
+              'ownerUid', 'phoneVerified', 'photoUrl', 'ward', 'center', 'nomineeName', 'nomineeRelation', 'nomineeNid', 'nomineePhone', 'updatedAt'
             ])
           )
           || (
             existing().ownerUid == ''
             && existing().ownerEmail == ''
             && existing().registeredBy in ['admin', 'sub_admin']
+            && (!hasCitizenPasswordAuth() || isOwnCitizenNid(nidNumber))
             && incoming().phone == existing().phone
             && incoming().ownerUid == request.auth.uid
             && incoming().ownerEmail == userEmail()
             && incoming().status == existing().status
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'ownerUid', 'ownerEmail', 'phone', 'updatedAt'
+              'ownerUid', 'ownerEmail', 'phone', 'phoneVerified', 'updatedAt'
             ])
           )
         );
@@ -962,6 +1013,7 @@ service cloud.firestore {
         && isValidEmailDocId(accountEmail)
         && isValidCitizenAccount(incoming())
         && accountEmail == userEmail()
+        && (!hasCitizenPasswordAuth() || isOwnCitizenNid(incoming().nidNumber))
         && incoming().ownerUid == request.auth.uid
         && incoming().ownerEmail == userEmail()
         && incoming().createdAt == request.time
@@ -970,10 +1022,14 @@ service cloud.firestore {
         && isValidEmailDocId(accountEmail)
         && isValidCitizenAccount(incoming())
         && (userEmail() == accountEmail || isAdmin())
+        && (!hasCitizenPasswordAuth() || isOwnCitizenNid(incoming().nidNumber))
         && incoming().ownerUid == existing().ownerUid
         && incoming().ownerEmail == existing().ownerEmail
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'nidName', 'nidNumber', 'phone', 'phoneVerified', 'passwordHash', 'updatedAt'
+        ]);
       allow delete: if isAdmin() && isValidEmailDocId(accountEmail);
     }
 

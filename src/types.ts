@@ -430,12 +430,13 @@ export interface Expense {
 }
 
 export interface CitizenAccount {
-  id: string; // equals ownerEmail
+  id: string; // equals ownerEmail (or synthetic phone key for Phone Auth users)
   ownerUid: string;
   ownerEmail: string;
   nidName: string;
   nidNumber: string;
   phone: string;
+  phoneVerified?: boolean;
   passwordHash: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;

@@ -4,7 +4,7 @@
   "framework": "vite",
   "headers": [
     {
-      "source": "/(.*)",
+      "source": "/((?!__/auth/).*)",
       "headers": [
         {
           "key": "X-Content-Type-Options",
@@ -32,7 +32,7 @@
         },
         {
           "key": "Content-Security-Policy",
-          "value": "default-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; script-src 'self' 'unsafe-inline' https://apis.google.com https://accounts.google.com https://www.gstatic.com https://*.firebaseapp.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://*.googleusercontent.com https://*.googleapis.com https://www.gstatic.com; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.supabase.co https://fcmregistrations.googleapis.com https://firebaseinstallations.googleapis.com; frame-src 'self' https://accounts.google.com https://tcb-bd.firebaseapp.com https://*.firebaseapp.com; worker-src 'self' blob:; media-src 'self' blob: mediastream:"
+          "value": "default-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self' https://accounts.google.com https://tcb-bd.firebaseapp.com; script-src 'self' 'unsafe-inline' https://apis.google.com https://accounts.google.com https://www.google.com https://www.gstatic.com https://ssl.gstatic.com https://*.firebaseapp.com https://*.web.app https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://*.googleusercontent.com https://*.googleapis.com https://www.gstatic.com https://www.google.com https://ssl.gstatic.com; connect-src 'self' https://*.googleapis.com https://apis.google.com https://accounts.google.com https://www.google.com https://www.gstatic.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebaseapp.com https://*.web.app https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.supabase.co https://fcmregistrations.googleapis.com https://firebaseinstallations.googleapis.com; frame-src 'self' https://accounts.google.com https://tcb-bd.firebaseapp.com https://*.firebaseapp.com https://tcb-bd.web.app https://*.web.app https://www.google.com https://recaptcha.google.com https://*.recaptcha.net; worker-src 'self' blob:; media-src 'self' blob: mediastream:"
         }
       ]
     },

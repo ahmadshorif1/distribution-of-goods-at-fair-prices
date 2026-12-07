@@ -42,7 +42,7 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { db, formatAccountContactLabel, handleFirestoreError, OperationType } from '../firebase';
 import {
   VALIDATION_RULES,
   type AppNotification,
@@ -991,8 +991,17 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
   const avatarStatus: 'approved' | 'pending' | 'rejected' | 'unregistered' =
     effectiveBeneficiary?.status || 'unregistered';
 
+  const contactDisplayLabel = formatAccountContactLabel(
+    userEmail,
+    effectiveBeneficiary?.phone || citizenAccount?.phone
+  );
+
   const citizenDisplayName =
-    effectiveBeneficiary?.name || displayName || userEmail.split('@')[0] || 'নাগরিক সদস্য';
+    effectiveBeneficiary?.name ||
+    displayName ||
+    citizenAccount?.nidName ||
+    (contactDisplayLabel.startsWith('+88') ? contactDisplayLabel : userEmail.split('@')[0]) ||
+    'নাগরিক সদস্য';
 
   const statusPill = () => {
     if (!effectiveBeneficiary) {
@@ -1507,7 +1516,7 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
                     {t('স্বাগতম,', 'Welcome Back,')} {citizenDisplayName}!
                   </p>
                   <p className="hidden sm:block truncate text-[10px] text-cyan-200/80">
-                    {t('স্মার্ট নাগরিক পোর্টাল', 'Smart Citizen')} · {settings.brandName} · {userEmail}
+                    {t('স্মার্ট নাগরিক পোর্টাল', 'Smart Citizen')} · {settings.brandName} · {contactDisplayLabel}
                   </p>
                 </div>
               </div>
@@ -2303,7 +2312,7 @@ export const CitizenPortal: React.FC<CitizenPortalProps> = ({
                         {renderProfileAvatar('h-20 w-20')}
                         <div className="min-w-0">
                           <h2 className="text-lg font-bold text-white truncate">{effectiveBeneficiary.name}</h2>
-                          <p className="text-xs text-cyan-200 truncate">{userEmail}</p>
+                          <p className="text-xs text-cyan-200 truncate">{contactDisplayLabel}</p>
                           <div className="mt-2">
                             <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold ${currentPill.cls}`}>
                               <CheckCircle2 className="h-3.5 w-3.5" />

@@ -56,9 +56,14 @@ export default defineConfig(() => {
           clientsClaim: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           navigateFallback: null,
+          navigateFallbackDenylist: [/^\/__\/auth\//, /^\/api\//],
           runtimeCaching: [
             {
-              urlPattern: ({ request }) => request.mode === 'navigate',
+              urlPattern: ({ request, url }) =>
+                request.mode === 'navigate' &&
+                url.origin === self.location.origin &&
+                !url.pathname.startsWith('/__/auth/') &&
+                !url.pathname.startsWith('/api/'),
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'html-pages-cache',
@@ -69,8 +74,11 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: ({ request }) =>
-                request.destination === 'style' || request.destination === 'script',
+              urlPattern: ({ request, url }) =>
+                url.origin === self.location.origin &&
+                !url.pathname.startsWith('/__/auth/') &&
+                !url.pathname.startsWith('/api/') &&
+                (request.destination === 'style' || request.destination === 'script'),
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'app-assets-cache',

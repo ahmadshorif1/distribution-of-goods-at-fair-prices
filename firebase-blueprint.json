@@ -859,6 +859,10 @@
           "minLength": 11,
           "maxLength": 11
         },
+        "phoneVerified": {
+          "type": "boolean",
+          "description": "True when the citizen completed mobile SMS OTP two-step verification."
+        },
         "passwordHash": {
           "type": "string",
           "minLength": 20,

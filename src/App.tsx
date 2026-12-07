@@ -16,13 +16,21 @@ import {
 } from 'firebase/firestore';
 import {
   auth,
+  buildCitizenNidEmail,
   db,
+  formatCitizenPasswordAuthError,
+  getUserIdentityKey,
+  getVerifiedBdPhone,
   handleFirestoreError,
+  isCitizenNidAccountKey,
+  isVerifiedAuthUser,
+  loginWithNidAndPhone,
   OperationType,
   resolveGoogleRedirectResult,
   signInWithGoogle,
   signInWithGoogleRedirect,
   signOutUser,
+  signUpWithNidAndPhone,
   testConnection,
 } from './firebase';
 import {
@@ -99,6 +107,10 @@ import {
   VisitLandingPage,
   type CitizenAuthPayload,
 } from './components/VisitLandingPage';
+import {
+  GoogleProfileCompletionModal,
+  type GoogleProfileCompletionPayload,
+} from './components/GoogleProfileCompletionModal';
 import { syncDynamicSeoMeta } from './utils/seo';
 
 function normalizePhoneInput(raw: string): string {
@@ -137,6 +149,9 @@ export default function App() {
   const [role, setRole] = useState<UserRole>('citizen');
   const [roleLoading, setRoleLoading] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
+  const [formLoading, setFormLoading] = useState(false);
+  const [profileCompletionBusy, setProfileCompletionBusy] = useState(false);
+  const [needsGoogleProfileCompletion, setNeedsGoogleProfileCompletion] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authCardMode, setAuthCardMode] = useState<'signup' | 'login'>('signup');
   const [citizenAccount, setCitizenAccount] = useState<CitizenAccount | null>(null);
@@ -214,10 +229,10 @@ export default function App() {
       return 'Firebase Console > Authentication > Sign-in method-এ Google provider চালু করা নেই। অনুগ্রহ করে Google Sign-In চালু করুন।';
     }
     if (code === 'auth/popup-blocked') {
-      return 'ব্রাউজার পপ-আপ ব্লক করেছে। অ্যাড্রেস বারের Pop-up blocked আইকনে ক্লিক করে "Always allow pop-ups" চালু করে পুনরায় Login/Sign Up বাটনে ক্লিক করুন।';
+      return 'ব্রাউজার পপ-আপ ব্লক করেছে। অ্যাড্রেস বারের Pop-up blocked আইকনে ক্লিক করে "Always allow pop-ups" চালু করে পুনরায় Google লগইন বাটনে ক্লিক করুন।';
     }
     if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-      return 'লগইন পপ-আপ বন্ধ করা হয়েছে। পুনরায় Sign Up with Google বা Login-এ ক্লিক করুন।';
+      return 'লগইন পপ-আপ বন্ধ করা হয়েছে। পুনরায় "Google দিয়ে লগইন করুন" বাটনে ক্লিক করুন।';
     }
     if (code === 'auth/network-request-failed') {
       return 'ইন্টারনেট বা Firebase সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি। নেটওয়ার্ক যাচাই করে পুনরায় চেষ্টা করুন।';
@@ -226,7 +241,7 @@ export default function App() {
       return 'ব্রাউজারে Cookies / Storage বন্ধ আছে। অনুগ্রহ করে Cookies অনুমতি দিয়ে পুনরায় চেষ্টা করুন।';
     }
     if (code === 'auth/internal-error' || code === 'auth/invalid-api-key' || code === 'auth/app-not-authorized') {
-      return `Firebase Auth ত্রুটি (${code})। অনুগ্রহ করে Firebase কনফিগারেশন ও Authorized domains ("${host}") যাচাই করুন।`;
+      return `Firebase Auth ত্রুটি (${code})। অনুগ্রহ করে পেজটি Hard Refresh (Ctrl+Shift+R) করে আবার চেষ্টা করুন এবং Firebase Authorized domains ("${host}") যাচাই করুন।`;
     }
     return `লগইন সম্পন্ন হয়নি (${code || message || 'অজানা ত্রুটি'})। অনুগ্রহ করে ব্রাউজারে পপ-আপ অনুমতি দিয়ে পুনরায় চেষ্টা করুন।`;
   };
@@ -238,7 +253,7 @@ export default function App() {
       .then(({ result, wasPending }) => {
         if (wasPending && !result && !auth.currentUser) {
           setAuthError(
-            'অনুগ্রহ করে ব্রাউজারে পপ-আপ অনুমতি দিয়ে সরাসরি "Sign Up with Google" বা "Login with Google" বাটনে ক্লিক করে লগইন করুন।'
+            'অনুগ্রহ করে ব্রাউজারে পপ-আপ অনুমতি দিয়ে সরাসরি "Google দিয়ে লগইন করুন" বাটনে ক্লিক করুন।'
           );
         }
       })
@@ -256,15 +271,17 @@ export default function App() {
     };
   }, []);
 
-  // Auth listener, Role Resolution & Mandatory Citizen Sign-Up Gate
+  // Auth listener, Role Resolution & Citizen Onboarding Gate (Separate Google + Simple NID/Phone)
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (!firebaseUser || !firebaseUser.email) {
+      const identityKey = getUserIdentityKey(firebaseUser);
+      if (!firebaseUser || !identityKey) {
         setUser(null);
         setRole('citizen');
         setCitizenAccount(null);
         setAdminProfile(null);
         setSubAdminProfile(null);
+        setNeedsGoogleProfileCompletion(false);
         setPreviewSubAdmin(false);
         setPreviewCitizen(false);
         setAuthReady(true);
@@ -273,23 +290,28 @@ export default function App() {
       }
 
       setRoleLoading(true);
-      const email = normalizeEmail(firebaseUser.email);
+      const email = identityKey;
+      const hasVerifiedEmail = Boolean(firebaseUser.email && firebaseUser.emailVerified);
+      const verifiedPhone11 = getVerifiedBdPhone(firebaseUser);
       let resolvedRole: UserRole = 'citizen';
       let resolvedAdminProfile: AdminProfile | null = null;
       let resolvedSubAdmin: typeof subAdminProfile = null;
 
       try {
         let adminDocData: Partial<AdminProfile> | null = null;
-        try {
-          const adminDoc = await getDoc(doc(db, 'admins', email));
-          if (adminDoc.exists()) {
-            adminDocData = adminDoc.data() as Partial<AdminProfile>;
+        // Strict RBAC: Admin / Sub-Admin privileges require verified Google email
+        if (hasVerifiedEmail) {
+          try {
+            const adminDoc = await getDoc(doc(db, 'admins', email));
+            if (adminDoc.exists()) {
+              adminDocData = adminDoc.data() as Partial<AdminProfile>;
+            }
+          } catch {
+            // Non-fatal for bootstrapped admin
           }
-        } catch {
-          // Non-fatal for bootstrapped admin
         }
 
-        if (email === BOOTSTRAPPED_ADMIN_EMAIL || adminDocData) {
+        if (hasVerifiedEmail && (email === BOOTSTRAPPED_ADMIN_EMAIL || adminDocData)) {
           resolvedRole = 'admin';
           let savedAccData: Partial<CitizenAccount> | null = null;
           try {
@@ -374,7 +396,7 @@ export default function App() {
               updatedAtMs: adminUpdatedAtMs || Date.now(),
             });
           }
-        } else {
+        } else if (hasVerifiedEmail) {
           const subAdminDoc = await getDoc(doc(db, 'subAdmins', email));
           if (subAdminDoc.exists()) {
             const data = subAdminDoc.data() as Partial<SubAdminUser>;
@@ -597,6 +619,7 @@ export default function App() {
 
           setAuthError(null);
           setRole(resolvedRole);
+          setNeedsGoogleProfileCompletion(false);
           setAdminProfile(resolvedRole === 'admin' ? resolvedAdminProfile : null);
           setSubAdminProfile(resolvedSubAdmin);
           setCitizenAccount(staffAccountRecord);
@@ -604,20 +627,39 @@ export default function App() {
           return;
         }
 
-        // Citizen path: either active 6-field Google Sign Up OR strict 3-field verified Login
+        // Citizen path: simple standalone NID + Phone Sign Up / Login OR separate direct Google login
+        const isNidPasswordUser = isCitizenNidAccountKey(email);
         const pendingAuth = pendingCitizenAuthRef.current;
 
         if (pendingAuth) {
           pendingCitizenAuthRef.current = null;
           const cleanName = pendingAuth.nidName.trim();
           const cleanPhone = normalizePhoneInput(pendingAuth.phone);
-          const rawPassword = pendingAuth.password.trim();
+          const rawPassword = pendingAuth.password.trim() || cleanPhone;
           const normalizedPwd = normalizeDigits(rawPassword);
+          const cleanNidInput = pendingAuth.nidNumber
+            ? normalizeDigits(pendingAuth.nidNumber).replace(/[^\d]/g, '').trim()
+            : '';
+          const isPhoneVerified = Boolean(verifiedPhone11 && verifiedPhone11 === cleanPhone);
+
+          if (isNidPasswordUser && cleanNidInput && buildCitizenNidEmail(cleanNidInput) !== email) {
+            setAuthError('NID নম্বরের সাথে অ্যাকাউন্টের তথ্য মেলেনি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।');
+            await signOutUser();
+            setCitizenAccount(null);
+            setUser(null);
+            return;
+          }
+
+          if (!hasVerifiedEmail && !isNidPasswordUser && !isPhoneVerified) {
+            setAuthError('অ্যাকাউন্ট যাচাই করা যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।');
+            await signOutUser();
+            setCitizenAccount(null);
+            setUser(null);
+            return;
+          }
 
           if (pendingAuth.intent === 'signup') {
-            const cleanNid = pendingAuth.nidNumber
-              ? normalizeDigits(pendingAuth.nidNumber).replace(/[^\d]/g, '').trim()
-              : '';
+            const cleanNid = cleanNidInput;
             const cleanFather = (pendingAuth.fatherName || '').trim();
             const cleanMother = (pendingAuth.motherName || '').trim();
 
@@ -630,7 +672,7 @@ export default function App() {
             }
 
             if (rawPassword.length < 6) {
-              setAuthError('পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।');
+              setAuthError('সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (মোবাইল নম্বরই পাসওয়ার্ড)।');
               await signOutUser();
               setCitizenAccount(null);
               setUser(null);
@@ -640,8 +682,15 @@ export default function App() {
             // Hash password strictly on the server (scrypt); never store plain-text password
             const hashRes = await hashPasswordOnServer(rawPassword);
             if (!hashRes.ok || !hashRes.passwordHash) {
+              if (isNidPasswordUser) {
+                try {
+                  await firebaseUser.delete();
+                } catch {
+                  // ignore cleanup error
+                }
+              }
               setAuthError(
-                'পাসওয়ার্ড নিরাপদভাবে সংরক্ষণ করা যায়নি। অনুগ্রহ করে ইন্টারনেট সংযোগ যাচাই করে পুনরায় Sign Up করুন।'
+                'তথ্য নিরাপদভাবে সংরক্ষণ করা যায়নি। অনুগ্রহ করে ইন্টারনেট সংযোগ যাচাই করে পুনরায় Sign Up করুন।'
               );
               await signOutUser();
               setCitizenAccount(null);
@@ -651,21 +700,38 @@ export default function App() {
 
             // 1. Check if this citizen already exists in /beneficiaries (including Admin/Sub-Admin registered records)
             let matchedBeneficiaryExists = false;
+            let nidBlockedByExistingOwner = false;
 
-            // 1a. Try direct lookup by NID (succeeds if already linked to this email or uid)
+            // 1a. Try direct lookup by NID (succeeds if already linked to this account)
             try {
               const directBenSnap = await getDoc(doc(db, 'beneficiaries', cleanNid));
               if (directBenSnap.exists()) {
-                matchedBeneficiaryExists = true;
                 const benData = directBenSnap.data() as Partial<Beneficiary>;
-                if (benData.ownerUid !== firebaseUser.uid) {
+                if (benData.ownerUid === '' && benData.ownerEmail === '') {
                   try {
                     await updateDoc(doc(db, 'beneficiaries', cleanNid), {
                       ownerUid: firebaseUser.uid,
+                      ownerEmail: email,
+                      phone: cleanPhone,
+                      phoneVerified: isPhoneVerified,
                       updatedAt: serverTimestamp(),
                     });
+                    matchedBeneficiaryExists = true;
                   } catch {
-                    // non-fatal
+                    // fall through to 1b
+                  }
+                } else {
+                  matchedBeneficiaryExists = true;
+                  const patch: Record<string, unknown> = {};
+                  if (benData.ownerUid !== firebaseUser.uid) patch.ownerUid = firebaseUser.uid;
+                  if (isPhoneVerified && benData.phoneVerified !== true) patch.phoneVerified = true;
+                  if (Object.keys(patch).length > 0) {
+                    patch.updatedAt = serverTimestamp();
+                    try {
+                      await updateDoc(doc(db, 'beneficiaries', cleanNid), patch);
+                    } catch {
+                      // non-fatal
+                    }
                   }
                 }
               }
@@ -680,15 +746,16 @@ export default function App() {
                   ownerUid: firebaseUser.uid,
                   ownerEmail: email,
                   phone: cleanPhone,
+                  phoneVerified: isPhoneVerified,
                   updatedAt: serverTimestamp(),
                 });
                 matchedBeneficiaryExists = true;
               } catch {
-                // Either NID does not exist in DB yet, or belongs to another citizen
+                // Either NID does not exist in DB yet, or belongs to another citizen / different phone
               }
             }
 
-            // 1c. Check any beneficiary already linked to this email or uid
+            // 1c. Check any beneficiary already linked to this identityKey or uid
             if (!matchedBeneficiaryExists) {
               try {
                 const benByEmail = await getDocs(
@@ -727,7 +794,7 @@ export default function App() {
               }
             }
 
-            // 1d. Auto-submit Pending Registration Request with the 6-field Sign Up data when no record exists yet
+            // 1d. Auto-submit Pending Registration Request with the Sign Up data when no record exists yet
             if (!matchedBeneficiaryExists && cleanFather && cleanMother) {
               try {
                 await setDoc(doc(db, 'beneficiaries', cleanNid), {
@@ -738,7 +805,7 @@ export default function App() {
                   motherName: cleanMother,
                   nidNumber: cleanNid,
                   phone: cleanPhone,
-                  phoneVerified: false,
+                  phoneVerified: isPhoneVerified,
                   ownerUid: firebaseUser.uid,
                   ownerEmail: email,
                   status: 'pending',
@@ -747,12 +814,34 @@ export default function App() {
                   updatedAt: serverTimestamp(),
                 });
                 matchedBeneficiaryExists = true;
-              } catch {
-                // Non-fatal if NID already belongs to another account; citizen will be guided on profile tab
+              } catch (createErr: unknown) {
+                const errCode =
+                  typeof createErr === 'object' && createErr !== null && 'code' in createErr
+                    ? String((createErr as { code?: unknown }).code || '')
+                    : '';
+                if (errCode === 'permission-denied') {
+                  nidBlockedByExistingOwner = true;
+                }
               }
             }
 
-            // 2. Store credentials with salted server-side password hash in /citizenAccounts/{email}
+            // Prevent squatting a pre-registered NID when claim + create both fail with permission-denied
+            if (isNidPasswordUser && !matchedBeneficiaryExists && nidBlockedByExistingOwner) {
+              try {
+                await firebaseUser.delete();
+              } catch {
+                // ignore cleanup error
+              }
+              setAuthError(
+                'এই NID নম্বরটি সংরক্ষণ করা যায়নি — এটি ইতিমধ্যে অন্য মোবাইল নম্বর বা Google অ্যাকাউন্টের সাথে যুক্ত থাকতে পারে, অথবা নতুন Firestore Rules এখনো পাবলিশ হয়নি। সঠিক নিবন্ধিত নম্বর দিয়ে চেষ্টা করুন অথবা Google দিয়ে লগইন করুন।'
+              );
+              await signOutUser();
+              setCitizenAccount(null);
+              setUser(null);
+              return;
+            }
+
+            // 2. Store credentials with salted server-side password hash in /citizenAccounts/{identityKey}
             const accountRecord: CitizenAccount = {
               id: email,
               ownerUid: firebaseUser.uid,
@@ -760,6 +849,7 @@ export default function App() {
               nidName: cleanName,
               nidNumber: cleanNid,
               phone: cleanPhone,
+              phoneVerified: isPhoneVerified,
               passwordHash: hashRes.passwordHash,
             };
 
@@ -770,6 +860,7 @@ export default function App() {
                   nidName: accountRecord.nidName,
                   nidNumber: accountRecord.nidNumber,
                   phone: accountRecord.phone,
+                  phoneVerified: isPhoneVerified,
                   passwordHash: accountRecord.passwordHash,
                   updatedAt: serverTimestamp(),
                 });
@@ -780,6 +871,7 @@ export default function App() {
                   nidName: accountRecord.nidName,
                   nidNumber: accountRecord.nidNumber,
                   phone: accountRecord.phone,
+                  phoneVerified: isPhoneVerified,
                   passwordHash: accountRecord.passwordHash,
                   createdAt: serverTimestamp(),
                   updatedAt: serverTimestamp(),
@@ -791,6 +883,7 @@ export default function App() {
             writeLocalCitizenAccount(email, accountRecord);
 
             setAuthError(null);
+            setNeedsGoogleProfileCompletion(false);
             setRole('citizen');
             setSubAdminProfile(null);
             setCitizenAccount(accountRecord);
@@ -799,7 +892,7 @@ export default function App() {
             return;
           }
 
-          // Strict 3-field Citizen Login (NID Card Name + Registered Phone Number + Password)
+          // Simple Verified Citizen Login: NID Name + NID Number + Registered Mobile Number (as password)
           let existingAcc: CitizenAccount | null = null;
           let accPermissionDenied = false;
           try {
@@ -838,10 +931,74 @@ export default function App() {
             // ignore query error
           }
 
+          // If this is a standalone NID account whose staff-registered card isn't claimed yet, try atomic claim
+          if (!linkedBeneficiary && isNidPasswordUser && cleanNidInput) {
+            try {
+              await updateDoc(doc(db, 'beneficiaries', cleanNidInput), {
+                ownerUid: firebaseUser.uid,
+                ownerEmail: email,
+                phone: cleanPhone,
+                updatedAt: serverTimestamp(),
+              });
+              const claimedSnap = await getDoc(doc(db, 'beneficiaries', cleanNidInput));
+              if (claimedSnap.exists()) {
+                linkedBeneficiary = {
+                  id: claimedSnap.id,
+                  ...(claimedSnap.data() as Omit<Beneficiary, 'id'>),
+                };
+              }
+            } catch {
+              // ignore if no unclaimed staff card matches
+            }
+          }
+
           if (!existingAcc && !linkedBeneficiary) {
+            if (isNidPasswordUser) {
+              // Auth account already verified NID + phone password on Firebase Auth, let citizen see profile tab
+              const fallbackName = firebaseUser.displayName || cleanName;
+              const hashRes = await hashPasswordOnServer(cleanPhone);
+              if (hashRes.ok && hashRes.passwordHash && cleanNidInput) {
+                const seededAcc: CitizenAccount = {
+                  id: email,
+                  ownerUid: firebaseUser.uid,
+                  ownerEmail: email,
+                  nidName: fallbackName,
+                  nidNumber: cleanNidInput,
+                  phone: cleanPhone,
+                  phoneVerified: false,
+                  passwordHash: hashRes.passwordHash,
+                };
+                existingAcc = seededAcc;
+                try {
+                  await setDoc(doc(db, 'citizenAccounts', email), {
+                    ownerUid: seededAcc.ownerUid,
+                    ownerEmail: seededAcc.ownerEmail,
+                    nidName: seededAcc.nidName,
+                    nidNumber: seededAcc.nidNumber,
+                    phone: seededAcc.phone,
+                    phoneVerified: false,
+                    passwordHash: seededAcc.passwordHash,
+                    createdAt: serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  });
+                } catch {
+                  // non-fatal
+                }
+                writeLocalCitizenAccount(email, seededAcc);
+              }
+              setAuthError(null);
+              setNeedsGoogleProfileCompletion(false);
+              setRole('citizen');
+              setSubAdminProfile(null);
+              setCitizenAccount(existingAcc);
+              setCitizenTab('profile');
+              setUser(firebaseUser);
+              return;
+            }
+
             setAuthCardMode('signup');
             setAuthError(
-              'এই Google অ্যাকাউন্টটি এখনো নিবন্ধিত নয়। অনুগ্রহ করে আগে Sign Up with Google সম্পন্ন করুন।'
+              'এই অ্যাকাউন্টটি এখনো নিবন্ধিত নয়। অনুগ্রহ করে আগে Sign Up ট্যাবে গিয়ে নিবন্ধন সম্পন্ন করুন।'
             );
             await signOutUser();
             setCitizenAccount(null);
@@ -850,11 +1007,15 @@ export default function App() {
           }
 
           const expectedName = linkedBeneficiary?.name || existingAcc?.nidName || '';
+          const expectedNid = linkedBeneficiary?.nidNumber || existingAcc?.nidNumber || '';
           const expectedPhone = linkedBeneficiary?.phone || existingAcc?.phone || '';
           const mismatched: string[] = [];
 
           if (expectedName && normalizeAdminName(cleanName) !== normalizeAdminName(expectedName)) {
             mismatched.push('NID অনুযায়ী নাম');
+          }
+          if (cleanNidInput && expectedNid && cleanNidInput !== expectedNid) {
+            mismatched.push('NID নম্বর');
           }
           if (expectedPhone && cleanPhone !== normalizePhoneInput(expectedPhone)) {
             mismatched.push('নিবন্ধিত মোবাইল নম্বর');
@@ -863,7 +1024,12 @@ export default function App() {
           let passwordValid = false;
           let serverVerifyFailed = false;
 
-          if (existingAcc?.passwordHash) {
+          if (isNidPasswordUser && expectedPhone && cleanPhone === normalizePhoneInput(expectedPhone)) {
+            // Firebase Auth Email/Password already verified the registered phone password server-side
+            passwordValid = true;
+          } else if (isPhoneVerified && expectedPhone && cleanPhone === normalizePhoneInput(expectedPhone)) {
+            passwordValid = true;
+          } else if (existingAcc?.passwordHash) {
             const res = await verifyPasswordOnServer(rawPassword, existingAcc.passwordHash);
             if (!res.ok) {
               serverVerifyFailed = true;
@@ -879,7 +1045,6 @@ export default function App() {
               }
             }
           } else if (expectedPhone) {
-            // Legacy staff pre-registered beneficiary without citizenAccounts password hash yet
             const normExpected = normalizePhoneInput(expectedPhone);
             if (
               rawPassword === normExpected ||
@@ -887,34 +1052,6 @@ export default function App() {
               normalizePhoneInput(rawPassword) === normExpected
             ) {
               passwordValid = true;
-              const hashRes = await hashPasswordOnServer(normExpected);
-              if (hashRes.ok && hashRes.passwordHash && linkedBeneficiary) {
-                const seededAcc: CitizenAccount = {
-                  id: email,
-                  ownerUid: firebaseUser.uid,
-                  ownerEmail: email,
-                  nidName: linkedBeneficiary.name,
-                  nidNumber: linkedBeneficiary.nidNumber,
-                  phone: normExpected,
-                  passwordHash: hashRes.passwordHash,
-                };
-                existingAcc = seededAcc;
-                try {
-                  await setDoc(doc(db, 'citizenAccounts', email), {
-                    ownerUid: seededAcc.ownerUid,
-                    ownerEmail: seededAcc.ownerEmail,
-                    nidName: seededAcc.nidName,
-                    nidNumber: seededAcc.nidNumber,
-                    phone: seededAcc.phone,
-                    passwordHash: seededAcc.passwordHash,
-                    createdAt: serverTimestamp(),
-                    updatedAt: serverTimestamp(),
-                  });
-                } catch {
-                  // non-fatal
-                }
-                writeLocalCitizenAccount(email, seededAcc);
-              }
             }
           }
 
@@ -929,7 +1066,7 @@ export default function App() {
           }
 
           if (!passwordValid) {
-            mismatched.push('পাসওয়ার্ড');
+            mismatched.push('মোবাইল নম্বর (পাসওয়ার্ড)');
           }
 
           if (mismatched.length > 0) {
@@ -942,11 +1079,45 @@ export default function App() {
             return;
           }
 
+          if (!existingAcc && linkedBeneficiary && expectedPhone) {
+            const normExpected = normalizePhoneInput(expectedPhone);
+            const hashRes = await hashPasswordOnServer(normExpected);
+            if (hashRes.ok && hashRes.passwordHash) {
+              const seededAcc: CitizenAccount = {
+                id: email,
+                ownerUid: firebaseUser.uid,
+                ownerEmail: email,
+                nidName: linkedBeneficiary.name,
+                nidNumber: linkedBeneficiary.nidNumber,
+                phone: normExpected,
+                phoneVerified: Boolean(linkedBeneficiary.phoneVerified),
+                passwordHash: hashRes.passwordHash,
+              };
+              existingAcc = seededAcc;
+              try {
+                await setDoc(doc(db, 'citizenAccounts', email), {
+                  ownerUid: seededAcc.ownerUid,
+                  ownerEmail: seededAcc.ownerEmail,
+                  nidName: seededAcc.nidName,
+                  nidNumber: seededAcc.nidNumber,
+                  phone: seededAcc.phone,
+                  phoneVerified: Boolean(linkedBeneficiary.phoneVerified),
+                  passwordHash: seededAcc.passwordHash,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+              } catch {
+                // non-fatal
+              }
+            }
+          }
+
           if (existingAcc) {
             writeLocalCitizenAccount(email, existingAcc);
           }
 
           setAuthError(null);
+          setNeedsGoogleProfileCompletion(false);
           setRole('citizen');
           setSubAdminProfile(null);
           setCitizenAccount(existingAcc);
@@ -955,7 +1126,7 @@ export default function App() {
           return;
         }
 
-        // Session resume OR direct Google Login button (without filling the 3-field form)
+        // Session resume OR separate Direct Google Login button (without filling the form beforehand)
         let existingAccount: CitizenAccount | null = null;
         let firestorePermissionFallback = false;
         try {
@@ -994,8 +1165,9 @@ export default function App() {
           // ignore query errors
         }
 
-        if (existingAccount || hasBeneficiaryInDb) {
+        if (existingAccount || hasBeneficiaryInDb || isNidPasswordUser) {
           setAuthError(null);
+          setNeedsGoogleProfileCompletion(false);
           setRole('citizen');
           setSubAdminProfile(null);
           setCitizenAccount(existingAccount);
@@ -1004,16 +1176,28 @@ export default function App() {
           return;
         }
 
-        // Unregistered citizen clicked direct Google login without entering NID Name, NID Number & Phone -> BLOCK!
+        // NEW unregistered Google user -> DO NOT sign out! Open simple post-Google profile completion (no SMS OTP).
+        if (hasVerifiedEmail) {
+          setAuthError(null);
+          setRole('citizen');
+          setSubAdminProfile(null);
+          setCitizenAccount(null);
+          setNeedsGoogleProfileCompletion(true);
+          setUser(firebaseUser);
+          return;
+        }
+
+        // Legacy unregistered session without saved account/card -> return cleanly to Sign Up tab
         setAuthCardMode('signup');
         setAuthError(
-          'সাইন আপ বা লগইন ফর্ম পূরণ ছাড়া প্রবেশ অনুমোদিত নয়! অনুগ্রহ করে আপনার রিয়েল NID নাম, NID নম্বর এবং পাসওয়ার্ড হিসেবে মোবাইল নম্বরটি দিয়ে প্রবেশ করুন।'
+          'এই অ্যাকাউন্টটির নিবন্ধন এখনো সম্পন্ন হয়নি। অনুগ্রহ করে Sign Up ফর্ম পূরণ করুন।'
         );
         await signOutUser();
         setCitizenAccount(null);
+        setNeedsGoogleProfileCompletion(false);
         setUser(null);
       } catch {
-        if (email === BOOTSTRAPPED_ADMIN_EMAIL) {
+        if (hasVerifiedEmail && email === BOOTSTRAPPED_ADMIN_EMAIL) {
           const fallbackLocal = readLocalAdminProfileRecord(email)?.profile;
           setRole('admin');
           setAdminProfile(
@@ -1026,10 +1210,12 @@ export default function App() {
             }
           );
           setSubAdminProfile(null);
+          setNeedsGoogleProfileCompletion(false);
           setUser(firebaseUser);
         } else {
           setAuthError('অ্যাকাউন্ট যাচাই করা যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।');
           await signOutUser();
+          setNeedsGoogleProfileCompletion(false);
           setUser(null);
         }
       } finally {
@@ -1043,7 +1229,7 @@ export default function App() {
 
   // Core listeners for all verified authenticated users (after role resolves)
   useEffect(() => {
-    if (!authReady || !user || !user.email || roleLoading) return;
+    if (!authReady || !user || !getUserIdentityKey(user) || roleLoading || needsGoogleProfileCompletion) return;
 
     const unsubSettings = onSnapshot(
       doc(db, 'settings', 'program'),
@@ -1143,12 +1329,13 @@ export default function App() {
       unsubUnlocked();
       unsubLocked();
     };
-  }, [authReady, user, role, roleLoading]);
+  }, [authReady, user, role, roleLoading, needsGoogleProfileCompletion]);
 
   // Role-specific listeners
   useEffect(() => {
-    if (!authReady || !user || !user.email || roleLoading) return;
-    const email = normalizeEmail(user.email);
+    if (!authReady || !user || roleLoading || needsGoogleProfileCompletion) return;
+    const email = getUserIdentityKey(user);
+    if (!email) return;
 
     if (role === 'admin' || role === 'sub_admin') {
       const unsubBeneficiaries = onSnapshot(
@@ -1546,7 +1733,7 @@ export default function App() {
       unsubMyLimits();
       unsubMyUsage();
     };
-  }, [authReady, user, role, roleLoading]);
+  }, [authReady, user, role, roleLoading, needsGoogleProfileCompletion]);
 
   // Cache staff beneficiaries & schedules locally so offline QR verification works
   useEffect(() => {
@@ -1555,7 +1742,7 @@ export default function App() {
     }
   }, [role, allBeneficiaries, schedules]);
 
-  const citizenEmailNormalized = user?.email ? normalizeEmail(user.email) : '';
+  const citizenEmailNormalized = getUserIdentityKey(user);
 
   const citizenBeneficiary = useMemo(() => {
     const merged = [...myBeneficiariesByUid, ...myBeneficiariesByEmail];
@@ -1722,29 +1909,205 @@ export default function App() {
     setLocalAuditTick((t) => t + 1);
   };
 
-  const handleCitizenAuth = async (payload: CitizenAuthPayload) => {
-    if (authLoading) return;
+  // Simple standalone Citizen Sign Up / Login using NID + Mobile Number as password (NO Google, NO SMS OTP)
+  const handleCitizenFormAuth = async (payload: CitizenAuthPayload): Promise<void> => {
+    if (authLoading || formLoading) return;
     setAuthError(null);
+    setFormLoading(true);
     pendingCitizenAuthRef.current = payload;
-    setAuthLoading(true);
     try {
-      await signInWithGoogle();
+      if (payload.intent === 'signup') {
+        await signUpWithNidAndPhone(payload.nidNumber, payload.phone, payload.nidName);
+      } else {
+        await loginWithNidAndPhone(payload.nidNumber, payload.phone);
+      }
     } catch (err: unknown) {
       pendingCitizenAuthRef.current = null;
-      setAuthError(formatAuthError(err));
+      setAuthError(formatCitizenPasswordAuthError(err, payload.intent));
     } finally {
-      setAuthLoading(false);
+      setFormLoading(false);
+    }
+  };
+
+  // Post-Google Account Completion for brand-new Google users (simple NID info + mobile number, NO SMS OTP)
+  const handleCompleteGoogleProfile = async (
+    payload: GoogleProfileCompletionPayload
+  ): Promise<void> => {
+    const activeUser = auth.currentUser || user;
+    if (!activeUser || !activeUser.email || profileCompletionBusy) return;
+    const email = normalizeEmail(activeUser.email);
+    const cleanName = payload.nidName.trim();
+    const cleanFather = payload.fatherName.trim();
+    const cleanMother = payload.motherName.trim();
+    const cleanNid = normalizeDigits(payload.nidNumber).replace(/[^\d]/g, '').trim();
+    const cleanPhone = normalizePhoneInput(payload.phone);
+    const rawPassword = payload.password.trim() || cleanPhone;
+    const isPhoneVerified = getVerifiedBdPhone(activeUser) === cleanPhone;
+
+    setAuthError(null);
+    setProfileCompletionBusy(true);
+    try {
+      const hashRes = await hashPasswordOnServer(rawPassword);
+      if (!hashRes.ok || !hashRes.passwordHash) {
+        setAuthError(
+          'পাসওয়ার্ড নিরাপদভাবে সংরক্ষণ করা যায়নি। অনুগ্রহ করে ইন্টারনেট সংযোগ যাচাই করে পুনরায় চেষ্টা করুন।'
+        );
+        return;
+      }
+
+      let matchedBeneficiaryExists = false;
+
+      // 1a. Check existing record by NID
+      try {
+        const directSnap = await getDoc(doc(db, 'beneficiaries', cleanNid));
+        if (directSnap.exists()) {
+          const benData = directSnap.data() as Partial<Beneficiary>;
+          if (benData.ownerUid === '' && benData.ownerEmail === '') {
+            try {
+              await updateDoc(doc(db, 'beneficiaries', cleanNid), {
+                ownerUid: activeUser.uid,
+                ownerEmail: email,
+                phone: cleanPhone,
+                phoneVerified: isPhoneVerified,
+                updatedAt: serverTimestamp(),
+              });
+              matchedBeneficiaryExists = true;
+            } catch {
+              // fall through to 1b
+            }
+          } else {
+            matchedBeneficiaryExists = true;
+            const patch: Record<string, unknown> = {};
+            if (benData.ownerUid !== activeUser.uid) patch.ownerUid = activeUser.uid;
+            if (isPhoneVerified && benData.phoneVerified !== true) patch.phoneVerified = true;
+            if (Object.keys(patch).length > 0) {
+              patch.updatedAt = serverTimestamp();
+              try {
+                await updateDoc(doc(db, 'beneficiaries', cleanNid), patch);
+              } catch {
+                // non-fatal
+              }
+            }
+          }
+        }
+      } catch {
+        // Staff-registered record with empty ownerUid/ownerEmail -> try atomic claim next
+      }
+
+      // 1b. Atomic claim of unclaimed staff record using matching NID + Phone
+      if (!matchedBeneficiaryExists) {
+        try {
+          await updateDoc(doc(db, 'beneficiaries', cleanNid), {
+            ownerUid: activeUser.uid,
+            ownerEmail: email,
+            phone: cleanPhone,
+            phoneVerified: isPhoneVerified,
+            updatedAt: serverTimestamp(),
+          });
+          matchedBeneficiaryExists = true;
+        } catch {
+          // NID not in DB yet or owned by another user
+        }
+      }
+
+      // 1c. Create new pending registration record
+      if (!matchedBeneficiaryExists) {
+        try {
+          await setDoc(doc(db, 'beneficiaries', cleanNid), {
+            cardNumber: generateCardNumber(cleanNid),
+            qrToken: generateQrToken(),
+            name: cleanName,
+            fatherName: cleanFather,
+            motherName: cleanMother,
+            nidNumber: cleanNid,
+            phone: cleanPhone,
+            phoneVerified: isPhoneVerified,
+            ownerUid: activeUser.uid,
+            ownerEmail: email,
+            status: 'pending',
+            registeredBy: 'citizen',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          matchedBeneficiaryExists = true;
+        } catch {
+          // Non-fatal if NID belongs to another account; citizen will see profile tab guidance
+        }
+      }
+
+      const accountRecord: CitizenAccount = {
+        id: email,
+        ownerUid: activeUser.uid,
+        ownerEmail: email,
+        nidName: cleanName,
+        nidNumber: cleanNid,
+        phone: cleanPhone,
+        phoneVerified: isPhoneVerified,
+        passwordHash: hashRes.passwordHash,
+      };
+
+      try {
+        const existingAccSnap = await getDoc(doc(db, 'citizenAccounts', email));
+        if (existingAccSnap.exists()) {
+          await updateDoc(doc(db, 'citizenAccounts', email), {
+            nidName: accountRecord.nidName,
+            nidNumber: accountRecord.nidNumber,
+            phone: accountRecord.phone,
+            phoneVerified: isPhoneVerified,
+            passwordHash: accountRecord.passwordHash,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(doc(db, 'citizenAccounts', email), {
+            ownerUid: accountRecord.ownerUid,
+            ownerEmail: accountRecord.ownerEmail,
+            nidName: accountRecord.nidName,
+            nidNumber: accountRecord.nidNumber,
+            phone: accountRecord.phone,
+            phoneVerified: isPhoneVerified,
+            passwordHash: accountRecord.passwordHash,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (saveErr) {
+        console.warn('Firestore citizenAccounts save fallback:', saveErr);
+      }
+      writeLocalCitizenAccount(email, accountRecord);
+
+      setAuthError(null);
+      setCitizenAccount(accountRecord);
+      setNeedsGoogleProfileCompletion(false);
+      setCitizenTab(matchedBeneficiaryExists ? 'home' : 'profile');
+    } catch {
+      setAuthError('তথ্য সংরক্ষণ করা যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।');
+    } finally {
+      setProfileCompletionBusy(false);
     }
   };
 
   const handleRedirectLogin = async () => {
-    if (authLoading) return;
+    if (authLoading || formLoading) return;
     setAuthError(null);
     setAuthLoading(true);
     try {
       await signInWithGoogleRedirect();
     } catch (err: unknown) {
       setAuthError(formatAuthError(err));
+      setAuthLoading(false);
+    }
+  };
+
+  const handleDirectGoogleLogin = async () => {
+    if (authLoading || formLoading) return;
+    setAuthError(null);
+    pendingCitizenAuthRef.current = null;
+    setAuthLoading(true);
+    try {
+      await signInWithGoogle();
+    } catch (err: unknown) {
+      setAuthError(formatAuthError(err));
+    } finally {
       setAuthLoading(false);
     }
   };
@@ -1756,7 +2119,8 @@ export default function App() {
 
   // Keep Firebase Cloud Messaging (Web Push VAPID) token synced for signed-in users with push granted
   useEffect(() => {
-    if (!user?.uid || !user.email || !user.emailVerified) return;
+    const identityKey = getUserIdentityKey(user);
+    if (!user?.uid || !identityKey || !isVerifiedAuthUser(user) || needsGoogleProfileCompletion) return;
     if (role !== 'admin' && role !== 'sub_admin' && role !== 'citizen') return;
 
     const unsubscribeForeground = subscribeForegroundFcmMessages();
@@ -1771,7 +2135,7 @@ export default function App() {
       const nid = role === 'citizen' ? citizenBeneficiary?.nidNumber : undefined;
       void registerFcmPushToken({
         uid: user.uid,
-        email: normalizeEmail(user.email),
+        email: identityKey,
         role,
         ward,
         nidNumber: nid,
@@ -1783,9 +2147,8 @@ export default function App() {
       unsubscribeForeground();
     };
   }, [
-    user?.uid,
-    user?.email,
-    user?.emailVerified,
+    user,
+    needsGoogleProfileCompletion,
     role,
     subAdminProfile?.assignedWard,
     citizenBeneficiary?.ward,
@@ -1818,6 +2181,7 @@ export default function App() {
       });
     }
     pendingCitizenAuthRef.current = null;
+    setNeedsGoogleProfileCompletion(false);
     setPreviewSubAdmin(false);
     setPreviewCitizen(false);
     setAdminProfile(null);
@@ -1836,6 +2200,24 @@ export default function App() {
           <p className="text-sm font-medium text-slate-300">লোড হচ্ছে...</p>
         </div>
       </div>
+    );
+  }
+
+  // Post-Google Account Completion Gate for brand-new unregistered Google users (simple NID info, no SMS OTP)
+  if (user && role === 'citizen' && needsGoogleProfileCompletion && user.email) {
+    return (
+      <>
+        <GoogleProfileCompletionModal
+          brandName={settings.brandName}
+          verifiedEmail={normalizeEmail(user.email)}
+          defaultName={user.displayName || ''}
+          submitting={profileCompletionBusy}
+          externalError={authError}
+          onComplete={handleCompleteGoogleProfile}
+          onCancelLogout={() => void handleLogout()}
+        />
+        <OfflineIndicator />
+      </>
     );
   }
 
@@ -1866,11 +2248,11 @@ export default function App() {
       <>
         <CitizenPortal
           userUid={user.uid}
-          userEmail={normalizeEmail(user.email || '')}
+          userEmail={getUserIdentityKey(user)}
           displayName={
             role === 'admin'
               ? adminProfile?.name || user.displayName || ''
-              : user.displayName || ''
+              : user.displayName || citizenAccount?.nidName || ''
           }
           beneficiary={effectiveCitizenBeneficiary}
           citizenAccount={role === 'admin' ? null : citizenAccount}
@@ -2008,9 +2390,11 @@ export default function App() {
         brandName={settings.brandName}
         authMode={authCardMode}
         onAuthModeChange={setAuthCardMode}
-        onCitizenAuth={handleCitizenAuth}
+        onCitizenFormAuth={handleCitizenFormAuth}
+        onDirectGoogleLogin={handleDirectGoogleLogin}
         onRedirectLogin={handleRedirectLogin}
-        authLoading={authLoading}
+        googleLoading={authLoading}
+        formLoading={formLoading}
         authError={authError}
         onDismissAuthError={() => setAuthError(null)}
       />

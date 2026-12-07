@@ -18,9 +18,6 @@ import {
   Loader2,
   AlertCircle,
   CreditCard,
-  Eye,
-  EyeOff,
-  Lock,
 } from 'lucide-react';
 import { BrandMark } from './BrandMark';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -33,7 +30,7 @@ export interface CitizenAuthPayload {
   nidName: string;
   fatherName?: string;
   motherName?: string;
-  nidNumber?: string;
+  nidNumber: string;
   phone: string;
   password: string;
   intent: 'signup' | 'login';
@@ -43,9 +40,11 @@ interface VisitLandingPageProps {
   brandName: string;
   authMode: 'signup' | 'login';
   onAuthModeChange: (mode: 'signup' | 'login') => void;
-  onCitizenAuth: (payload: CitizenAuthPayload) => void;
+  onCitizenFormAuth: (payload: CitizenAuthPayload) => Promise<void>;
+  onDirectGoogleLogin: () => void;
   onRedirectLogin?: () => void;
-  authLoading?: boolean;
+  googleLoading?: boolean;
+  formLoading?: boolean;
   authError?: string | null;
   onDismissAuthError?: () => void;
 }
@@ -73,8 +72,8 @@ const NAV_PREVIEWS: Record<
     ],
   },
   notif: {
-    title: 'তাৎক্ষণিক নোটিফিকেশন ও SMS সতর্কতা',
-    subtitle: 'বিতরণের তারিখ ও স্ট্যাটাস সরাসরি ফোনে',
+    title: 'তাৎক্ষণিক নোটিফিকেশন ও সতর্কতা',
+    subtitle: 'বিতরণের তারিখ ও স্ট্যাটাস সরাসরি পোর্টালে',
     points: [
       'নতুন শিডিউল প্রকাশিত হলে সাথে সাথে বার্তা',
       'পণ্য ডেলিভারি নিশ্চিত হলে তাৎক্ষণিক অ্যালার্ট',
@@ -83,10 +82,10 @@ const NAV_PREVIEWS: Record<
   },
   help: {
     title: 'সহায়তা ও ব্যবহার নির্দেশিকা',
-    subtitle: 'NID নাম, NID নম্বর ও মোবাইল নম্বর দিয়ে প্রবেশ করুন',
+    subtitle: 'NID নাম, NID নম্বর ও ফোন নম্বর (পাসওয়ার্ড) দিয়ে সহজেই প্রবেশ করুন',
     points: [
-      'নিবন্ধিত থাকলে NID নম্বর ও ফোন নম্বর দিয়ে সরাসরি লগইন হবে',
-      'নতুন হলে সরাসরি সাইন-আপ আবেদন (Request Point) ওপেন হবে',
+      'নিবন্ধিত থাকলে NID নাম, NID নম্বর ও মোবাইল নম্বর দিয়ে সরাসরি Login করুন',
+      'নতুন হলে সহজ Sign Up ফর্ম অথবা আলাদা Google বাটন ব্যবহার করুন',
       'অ্যাডমিন অনুমোদনের পর স্মার্ট কার্ড ডাউনলোড করুন',
     ],
   },
@@ -109,136 +108,161 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
   brandName,
   authMode,
   onAuthModeChange,
-  onCitizenAuth,
+  onCitizenFormAuth,
+  onDirectGoogleLogin,
   onRedirectLogin,
-  authLoading = false,
+  googleLoading = false,
+  formLoading = false,
   authError,
   onDismissAuthError,
 }) => {
   const [activeNav, setActiveNav] = useState<'home' | 'products' | 'schedule' | 'notif' | 'help'>('home');
   const [highContrast, setHighContrast] = useState(false);
 
-  // Sign Up fields (6): Full Name, Father's Name, Mother's Name, NID Number, Phone Number, Password
-  // Login fields (3): NID Name, Registered Phone Number, Password
+  // Simple standalone form fields (NO separate password box, NO SMS OTP):
+  // Sign Up: NID Name, Father's Name, Mother's Name, NID Number, Mobile Number (used as password)
+  // Login:   NID Name, NID Number, Registered Mobile Number (used as password)
   const [nidName, setNidName] = useState('');
   const [fatherName, setFatherName] = useState('');
   const [motherName, setMotherName] = useState('');
   const [nidNumber, setNidNumber] = useState('');
   const [mobileNumber, setMobileNumber] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
 
   const [localError, setLocalError] = useState<string | null>(null);
   const [heroFailed, setHeroFailed] = useState(false);
+
   const authCardRef = useRef<HTMLDivElement | null>(null);
   const nidNameInputRef = useRef<HTMLInputElement | null>(null);
   const fatherNameInputRef = useRef<HTMLInputElement | null>(null);
   const motherNameInputRef = useRef<HTMLInputElement | null>(null);
   const nidNumberInputRef = useRef<HTMLInputElement | null>(null);
   const phoneInputRef = useRef<HTMLInputElement | null>(null);
-  const passwordInputRef = useRef<HTMLInputElement | null>(null);
+
+  const switchAuthMode = (targetMode: 'signup' | 'login') => {
+    setLocalError(null);
+    onDismissAuthError?.();
+    onAuthModeChange(targetMode);
+  };
 
   const scrollToAuthCard = (targetMode: 'signup' | 'login') => {
-    onAuthModeChange(targetMode);
+    switchAuthMode(targetMode);
     authCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     window.setTimeout(() => {
       nidNameInputRef.current?.focus();
     }, 250);
   };
 
-  const validateAndSubmit = (intent: 'signup' | 'login') => {
-    setLocalError(null);
-    onDismissAuthError?.();
-
+  const buildValidatedPayload = (intent: 'signup' | 'login'): CitizenAuthPayload | null => {
     const cleanName = nidName.trim();
+    const cleanNid = normalizeDigits(nidNumber).replace(/[^\d]/g, '').trim();
     const cleanPhone = normalizeBdPhone(mobileNumber.trim());
-    const rawPassword = password.trim();
 
     if (cleanName.length < 2 || cleanName.length > VALIDATION_RULES.NAME_MAX) {
       setLocalError('জাতীয় পরিচয়পত্র (NID) অনুযায়ী পূর্ণ নাম পূরণ করুন (কমপক্ষে ২ অক্ষর)।');
       nidNameInputRef.current?.focus();
-      return;
+      return null;
     }
 
     if (intent === 'signup') {
       const cleanFather = fatherName.trim();
       const cleanMother = motherName.trim();
-      const cleanNid = normalizeDigits(nidNumber).replace(/[^\d]/g, '').trim();
 
       if (cleanFather.length < 2 || cleanFather.length > VALIDATION_RULES.NAME_MAX) {
         setLocalError('পিতার পূর্ণ নাম পূরণ করা আবশ্যক (কমপক্ষে ২ অক্ষর)।');
         fatherNameInputRef.current?.focus();
-        return;
+        return null;
       }
       if (cleanMother.length < 2 || cleanMother.length > VALIDATION_RULES.NAME_MAX) {
         setLocalError('মাতার পূর্ণ নাম পূরণ করা আবশ্যক (কমপক্ষে ২ অক্ষর)।');
         motherNameInputRef.current?.focus();
-        return;
+        return null;
       }
-      if (!VALIDATION_RULES.NID_REGEX.test(cleanNid)) {
-        setLocalError('সঠিক ১০ থেকে ১৭ ডিজিটের NID নম্বর পূরণ করা আবশ্যক।');
+      if (![10, 13, 17].includes(cleanNid.length) || !VALIDATION_RULES.NID_REGEX.test(cleanNid)) {
+        setLocalError('সঠিক ১০, ১৩ অথবা ১৭ ডিজিটের NID নম্বর পূরণ করা আবশ্যক।');
         nidNumberInputRef.current?.focus();
-        return;
+        return null;
       }
       if (!VALIDATION_RULES.PHONE_REGEX.test(cleanPhone)) {
         setLocalError('সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (যেমন: 01712345678)।');
         phoneInputRef.current?.focus();
-        return;
+        return null;
       }
-      const finalPassword = rawPassword.length >= 6 ? rawPassword : cleanPhone;
 
-      onCitizenAuth({
+      return {
         nidName: cleanName,
         fatherName: cleanFather,
         motherName: cleanMother,
         nidNumber: cleanNid,
         phone: cleanPhone,
-        password: finalPassword,
+        password: cleanPhone,
         intent: 'signup',
-      });
-      return;
+      };
     }
 
-    // Strict Login: NID Name + Registered Phone Number (Password = Phone)
+    // Simple Login: Real NID Name + Real NID Number + Registered Mobile Number (as password)
+    if (![10, 13, 17].includes(cleanNid.length) || !VALIDATION_RULES.NID_REGEX.test(cleanNid)) {
+      setLocalError('সঠিক ১০, ১৩ অথবা ১৭ ডিজিটের NID নম্বর পূরণ করুন।');
+      nidNumberInputRef.current?.focus();
+      return null;
+    }
     if (!VALIDATION_RULES.PHONE_REGEX.test(cleanPhone)) {
-      setLocalError('সঠিক ১১ ডিজিটের নিবন্ধিত মোবাইল নম্বর দিন (যেমন: 01712345678)।');
+      setLocalError('সঠিক ১১ ডিজিটের নিবন্ধিত মোবাইল নম্বর (পাসওয়ার্ড) দিন (যেমন: 01712345678)।');
       phoneInputRef.current?.focus();
-      return;
+      return null;
     }
 
-    onCitizenAuth({
+    return {
       nidName: cleanName,
+      nidNumber: cleanNid,
       phone: cleanPhone,
       password: cleanPhone,
       intent: 'login',
-    });
+    };
+  };
+
+  const submitFormIntent = async (intent: 'signup' | 'login') => {
+    if (googleLoading || formLoading) return;
+    setLocalError(null);
+    onDismissAuthError?.();
+
+    const payload = buildValidatedPayload(intent);
+    if (!payload) return;
+
+    await onCitizenFormAuth(payload);
   };
 
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    validateAndSubmit(authMode);
+    void submitFormIntent(authMode);
   };
 
   const handleHeaderAction = (targetMode: 'signup' | 'login') => {
     setLocalError(null);
-    onAuthModeChange(targetMode);
-    const missingLogin = !nidName.trim() || !mobileNumber.trim() || !password.trim();
-    const missingSignup =
-      missingLogin || !fatherName.trim() || !motherName.trim() || !nidNumber.trim();
+    onDismissAuthError?.();
+    const missingLogin = !nidName.trim() || !nidNumber.trim() || !mobileNumber.trim();
+    const missingSignup = missingLogin || !fatherName.trim() || !motherName.trim();
 
     if ((targetMode === 'login' && missingLogin) || (targetMode === 'signup' && missingSignup)) {
       scrollToAuthCard(targetMode);
       setLocalError(
         targetMode === 'login'
-          ? 'লগইন করতে NID অনুযায়ী নাম, নিবন্ধিত মোবাইল নম্বর ও পাসওয়ার্ড পূরণ করুন।'
-          : 'Google অ্যাকাউন্ট দিয়ে সাইন আপ করতে ফর্মের ৬টি তথ্য সঠিকভাবে পূরণ করুন।'
+          ? 'লগইন করতে NID অনুযায়ী নাম, NID নম্বর ও নিবন্ধিত মোবাইল নম্বর (পাসওয়ার্ড) পূরণ করুন।'
+          : 'নিবন্ধন করতে নিচের তথ্যগুলো পূরণ করে Sign Up বাটনে ক্লিক করুন।'
       );
       return;
     }
-    validateAndSubmit(targetMode);
+    onAuthModeChange(targetMode);
+    void submitFormIntent(targetMode);
   };
 
+  const isBusy = googleLoading || formLoading;
   const combinedCardError = localError || authError || null;
+  const showProviderEnableQuickGoogle = Boolean(
+    combinedCardError && combinedCardError.includes('Email/Password')
+  );
+  const showAlreadyExistsQuickLogin = Boolean(
+    combinedCardError && combinedCardError.includes('ইতিমধ্যে একটি অ্যাকাউন্ট তৈরি করা আছে')
+  );
 
   const activePreview = activeNav !== 'home' ? NAV_PREVIEWS[activeNav] : null;
 
@@ -252,7 +276,7 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
       <div className="absolute top-0 left-1/4 w-[550px] h-[350px] bg-cyan-500/15 rounded-full blur-3xl pointer-events-none" />
       <div className="absolute top-1/3 right-1/4 w-[600px] h-[400px] bg-emerald-500/15 rounded-full blur-3xl pointer-events-none" />
 
-      {/* Top Header Bar matching user mockup */}
+      {/* Top Header Bar */}
       <header className="relative z-30 border-b border-cyan-500/20 bg-[#040c24]/80 backdrop-blur-xl">
         <div className="mx-auto flex h-20 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
           {/* Logo brand */}
@@ -349,33 +373,33 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
             <button
               type="button"
               onClick={() => handleHeaderAction('login')}
-              disabled={authLoading}
+              disabled={isBusy}
               className={`flex items-center gap-2 rounded-full border px-3.5 sm:px-4 py-2 text-xs font-semibold transition-all cursor-pointer ${
                 authMode === 'login'
                   ? 'border-cyan-400 bg-cyan-600/30 text-white shadow-[0_0_16px_rgba(34,211,238,0.45)]'
                   : 'border-cyan-500/40 bg-[#06163a] text-cyan-200 hover:bg-cyan-900/40 shadow-[0_0_12px_rgba(6,182,212,0.25)]'
               } disabled:opacity-70`}
             >
-              {authLoading ? (
+              {isBusy ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <LogIn className="h-3.5 w-3.5" />
               )}
-              <span>{authLoading ? 'অপেক্ষা...' : 'Login'}</span>
+              <span>{isBusy ? 'অপেক্ষা...' : 'Login'}</span>
             </button>
 
             <button
               type="button"
               onClick={() => handleHeaderAction('signup')}
-              disabled={authLoading}
+              disabled={isBusy}
               className="flex items-center gap-2 rounded-full bg-gradient-to-r from-emerald-500 to-emerald-600 px-4 sm:px-5 py-2 text-xs font-bold text-white shadow-[0_0_20px_rgba(16,185,129,0.6)] hover:from-emerald-600 hover:to-emerald-700 disabled:opacity-70 transition-all cursor-pointer"
             >
-              {authLoading ? (
+              {isBusy ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <UserPlus className="h-3.5 w-3.5" />
               )}
-              <span>{authLoading ? 'প্রক্রিয়াকরণ...' : 'Sign Up'}</span>
+              <span>{isBusy ? 'প্রক্রিয়াকরণ...' : 'Sign Up'}</span>
             </button>
           </div>
         </div>
@@ -402,10 +426,10 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
               <button
                 type="button"
                 onClick={() => handleHeaderAction('signup')}
-                disabled={authLoading}
+                disabled={isBusy}
                 className="rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-70 px-4 py-2 text-xs font-bold text-white cursor-pointer transition-colors"
               >
-                {authLoading ? 'অপেক্ষা...' : 'সাইন আপ / প্রবেশ করুন'}
+                {isBusy ? 'অপেক্ষা...' : 'সাইন আপ / প্রবেশ করুন'}
               </button>
               <button
                 type="button"
@@ -420,7 +444,7 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
         </div>
       )}
 
-      {/* Main Hero & Community Join Section */}
+      {/* Main Hero & Auth Section */}
       <main className="relative z-20 mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 w-full flex-grow flex flex-col justify-center">
         <div className="grid grid-cols-1 items-center gap-8 lg:grid-cols-12">
           {/* Left Hero Content & Image Banner */}
@@ -482,18 +506,67 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
             </div>
           </div>
 
-          {/* Right Floating Glowing Glass Sign Up / Login Card */}
+          {/* Right Floating Glowing Glass Auth Card */}
           <div id="auth-card" ref={authCardRef} className="lg:col-span-5">
-            <div className="relative rounded-3xl border border-cyan-400/50 bg-[#06163a]/90 p-6 sm:p-8 backdrop-blur-2xl shadow-[0_0_60px_rgba(6,182,212,0.35),inset_0_1px_0_rgba(255,255,255,0.25)] space-y-5">
-              {/* Mode Switch Tabs */}
-              <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-cyan-500/30 bg-[#030b22]/90 p-1">
+            <div className="relative rounded-3xl border border-cyan-400/50 bg-[#06163a]/90 p-6 sm:p-7 backdrop-blur-2xl shadow-[0_0_60px_rgba(6,182,212,0.35),inset_0_1px_0_rgba(255,255,255,0.25)] space-y-4">
+              {/* FLOW A: Completely Separate Direct Google Login */}
+              <div className="space-y-1.5">
                 <button
                   type="button"
+                  disabled={isBusy}
                   onClick={() => {
                     setLocalError(null);
                     onDismissAuthError?.();
-                    onAuthModeChange('signup');
+                    onDirectGoogleLogin();
                   }}
+                  className="w-full rounded-2xl border border-cyan-400/40 bg-gradient-to-r from-blue-600 via-cyan-600 to-blue-700 p-3.5 text-sm font-bold text-white shadow-[0_0_20px_rgba(37,99,235,0.45)] hover:from-blue-700 hover:to-cyan-700 transition-all cursor-pointer flex items-center justify-center gap-3 disabled:opacity-75"
+                >
+                  {googleLoading ? (
+                    <Loader2 className="h-5 w-5 animate-spin shrink-0" />
+                  ) : (
+                    <svg className="h-5 w-5 bg-white rounded-full p-0.5 shrink-0" viewBox="0 0 24 24">
+                      <path
+                        fill="#4285F4"
+                        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.13 0-5.78-2.11-6.73-4.96H1.18v3.15C3.18 21.34 7.22 24 12 24z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.27 14.24c-.25-.72-.38-1.49-.38-2.24s.13-1.52.38-2.24V6.6H1.18C.43 8.1 0 9.79 0 12s.43 3.9 1.18 5.4l4.09-3.16z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.22 0 3.18 2.66 1.18 6.6l4.09 3.15c.95-2.85 3.6-4.96 6.73-4.96z"
+                      />
+                    </svg>
+                  )}
+                  <span>
+                    {googleLoading ? 'Google যাচাই হচ্ছে...' : 'Google দিয়ে লগইন করুন'}
+                  </span>
+                </button>
+                <p className="text-[11px] text-center text-slate-400 leading-snug">
+                  অ্যাডমিন / নিবন্ধিত ব্যবহারকারী সরাসরি ঢুকবেন; নতুন হলে পরের ধাপে NID তথ্য দিয়ে কনফার্ম করুন।
+                </p>
+              </div>
+
+              {/* Clean Divider */}
+              <div className="relative flex py-1 items-center">
+                <div className="flex-grow border-t border-cyan-500/25"></div>
+                <span className="flex-shrink mx-3 text-[11px] font-semibold text-cyan-200/80 tracking-wide">
+                  অথবা NID ও ফোন নম্বর দিয়ে
+                </span>
+                <div className="flex-grow border-t border-cyan-500/25"></div>
+              </div>
+
+              {/* FLOW B: Simple Standalone Sign Up / Login Tabs (NO Google, NO SMS OTP) */}
+              <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-cyan-500/30 bg-[#030b22]/90 p-1">
+                <button
+                  type="button"
+                  onClick={() => switchAuthMode('signup')}
+                  disabled={isBusy}
                   className={`rounded-xl py-2 text-xs font-bold transition-all cursor-pointer ${
                     authMode === 'signup'
                       ? 'bg-gradient-to-r from-emerald-500 to-cyan-500 text-white shadow-[0_0_16px_rgba(16,185,129,0.5)]'
@@ -504,11 +577,8 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setLocalError(null);
-                    onDismissAuthError?.();
-                    onAuthModeChange('login');
-                  }}
+                  onClick={() => switchAuthMode('login')}
+                  disabled={isBusy}
                   className={`rounded-xl py-2 text-xs font-bold transition-all cursor-pointer ${
                     authMode === 'login'
                       ? 'bg-gradient-to-r from-blue-600 to-cyan-500 text-white shadow-[0_0_16px_rgba(37,99,235,0.5)]'
@@ -519,22 +589,15 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
                 </button>
               </div>
 
-              {/* Header inside card */}
-              <div className="text-center space-y-1.5">
-                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-tr from-blue-600 to-cyan-400 shadow-[0_0_25px_rgba(37,99,235,0.7)]">
-                  {authMode === 'signup' ? (
-                    <UserPlus className="h-6 w-6 text-white" />
-                  ) : (
-                    <LogIn className="h-6 w-6 text-white" />
-                  )}
-                </div>
-                <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight">
-                  {authMode === 'signup' ? 'Google দিয়ে নিবন্ধন করুন' : 'নিরাপদ লগইন'}
+              {/* Heading */}
+              <div className="text-center space-y-1">
+                <h2 className="text-lg sm:text-xl font-black text-white tracking-tight">
+                  {authMode === 'signup' ? 'সহজ অ্যাকাউন্ট নিবন্ধন' : 'নিরাপদ লগইন'}
                 </h2>
                 <p className="text-xs text-slate-300">
                   {authMode === 'signup'
-                    ? 'শুধুমাত্র Google অ্যাকাউন্টে নিচের ৬টি তথ্য দিয়ে আবেদন জমা দিন'
-                    : 'NID কার্ডের নাম, নিবন্ধিত মোবাইল নম্বর ও পাসওয়ার্ড দিয়ে লগইন করুন'}
+                    ? 'রিয়েল NID তথ্য ও মোবাইল নম্বর দিয়ে সরাসরি অ্যাকাউন্ট তৈরি করুন'
+                    : 'NID নাম, NID নম্বর ও পাসওয়ার্ড হিসেবে মোবাইল নম্বর দিন'}
                 </p>
               </div>
 
@@ -556,6 +619,32 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
                       </button>
                     )}
                   </div>
+
+                  {showAlreadyExistsQuickLogin && (
+                    <button
+                      type="button"
+                      onClick={() => switchAuthMode('login')}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/50 bg-cyan-950/80 px-3 py-1.5 text-[11px] font-bold text-cyan-200 hover:bg-cyan-900/80 transition-colors cursor-pointer"
+                    >
+                      Login ট্যাবে যান →
+                    </button>
+                  )}
+
+                  {showProviderEnableQuickGoogle && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLocalError(null);
+                        onDismissAuthError?.();
+                        onDirectGoogleLogin();
+                      }}
+                      disabled={isBusy}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/50 bg-cyan-950/80 px-3 py-1.5 text-[11px] font-bold text-cyan-200 hover:bg-cyan-900/80 transition-colors cursor-pointer"
+                    >
+                      Google দিয়ে সরাসরি লগইন করুন →
+                    </button>
+                  )}
+
                   {combinedCardError.includes('পপ-আপ') && isInsideIframe && typeof window !== 'undefined' && (
                     <a
                       href={getSafeCanonicalUrl()}
@@ -566,13 +655,21 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
                       নতুন ট্যাবে অ্যাপ খুলে লগইন করুন →
                     </a>
                   )}
+
                   {combinedCardError.includes('পপ-আপ') && !isInsideIframe && (
                     <ol className="list-decimal list-inside space-y-1 text-[11px] text-rose-100/90 bg-rose-900/30 rounded-lg p-2.5 border border-rose-500/20">
-                      <li>ব্রাউজারের অ্যাড্রেস বারের ডান পাশে <strong>Pop-up blocked</strong> আইকনে (অথবা বামের <strong>Site settings</strong> আইকনে) ক্লিক করুন।</li>
-                      <li><strong>Pop-ups and redirects → Always allow</strong> সিলেক্ট করুন।</li>
-                      <li>নিচের <strong>Sign Up with Google / Login with Google</strong> বাটনে আবার ক্লিক করুন।</li>
+                      <li>
+                        ব্রাউজারের অ্যাড্রেস বারের ডান পাশে <strong>Pop-up blocked</strong> আইকনে ক্লিক করুন।
+                      </li>
+                      <li>
+                        <strong>Pop-ups and redirects → Always allow</strong> সিলেক্ট করুন।
+                      </li>
+                      <li>
+                        উপরের <strong>Google দিয়ে লগইন করুন</strong> বাটনে আবার ক্লিক করুন।
+                      </li>
                     </ol>
                   )}
+
                   {canUseSameOriginRedirect && combinedCardError.includes('পপ-আপ') && onRedirectLogin && (
                     <button
                       type="button"
@@ -611,76 +708,77 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
                 </div>
 
                 {authMode === 'signup' && (
-                  <>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-cyan-200">
-                          পিতার নাম <span className="text-rose-400">*</span>
-                        </label>
-                        <input
-                          ref={fatherNameInputRef}
-                          type="text"
-                          required
-                          maxLength={VALIDATION_RULES.NAME_MAX}
-                          value={fatherName}
-                          onChange={(e) => {
-                            setFatherName(e.target.value);
-                            setLocalError(null);
-                          }}
-                          placeholder="Father's Name"
-                          className="w-full rounded-2xl border border-cyan-500/30 bg-[#030b22]/90 px-3.5 py-2.5 text-sm text-white placeholder-slate-400 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/30"
-                        />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-cyan-200">
-                          মাতার নাম <span className="text-rose-400">*</span>
-                        </label>
-                        <input
-                          ref={motherNameInputRef}
-                          type="text"
-                          required
-                          maxLength={VALIDATION_RULES.NAME_MAX}
-                          value={motherName}
-                          onChange={(e) => {
-                            setMotherName(e.target.value);
-                            setLocalError(null);
-                          }}
-                          placeholder="Mother's Name"
-                          className="w-full rounded-2xl border border-cyan-500/30 bg-[#030b22]/90 px-3.5 py-2.5 text-sm text-white placeholder-slate-400 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/30"
-                        />
-                      </div>
-                    </div>
-
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
                       <label className="mb-1 block text-[11px] font-semibold text-cyan-200">
-                        জাতীয় পরিচয়পত্র (NID) নম্বর (১০–১৭ ডিজিট) <span className="text-rose-400">*</span>
+                        পিতার নাম <span className="text-rose-400">*</span>
                       </label>
-                      <div className="relative">
-                        <div className="absolute inset-y-0 left-0 flex items-center pl-3.5 pointer-events-none text-slate-400">
-                          <CreditCard className="h-4 w-4" />
-                        </div>
-                        <input
-                          ref={nidNumberInputRef}
-                          type="text"
-                          inputMode="numeric"
-                          required
-                          maxLength={17}
-                          value={nidNumber}
-                          onChange={(e) => {
-                            setNidNumber(normalizeDigits(e.target.value).replace(/[^\d]/g, ''));
-                            setLocalError(null);
-                          }}
-                          placeholder="যেমন: 1995123456789"
-                          className="w-full rounded-2xl border border-cyan-500/30 bg-[#030b22]/90 pl-10 pr-3.5 py-2.5 text-sm text-white placeholder-slate-400 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/30 font-mono"
-                        />
-                      </div>
+                      <input
+                        ref={fatherNameInputRef}
+                        type="text"
+                        required
+                        maxLength={VALIDATION_RULES.NAME_MAX}
+                        value={fatherName}
+                        onChange={(e) => {
+                          setFatherName(e.target.value);
+                          setLocalError(null);
+                        }}
+                        placeholder="পিতার পূর্ণ নাম"
+                        className="w-full rounded-2xl border border-cyan-500/30 bg-[#030b22]/90 px-3.5 py-2.5 text-sm text-white placeholder-slate-400 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/30"
+                      />
                     </div>
-                  </>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-cyan-200">
+                        মাতার নাম <span className="text-rose-400">*</span>
+                      </label>
+                      <input
+                        ref={motherNameInputRef}
+                        type="text"
+                        required
+                        maxLength={VALIDATION_RULES.NAME_MAX}
+                        value={motherName}
+                        onChange={(e) => {
+                          setMotherName(e.target.value);
+                          setLocalError(null);
+                        }}
+                        placeholder="মাতার পূর্ণ নাম"
+                        className="w-full rounded-2xl border border-cyan-500/30 bg-[#030b22]/90 px-3.5 py-2.5 text-sm text-white placeholder-slate-400 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/30"
+                      />
+                    </div>
+                  </div>
                 )}
 
                 <div>
                   <label className="mb-1 block text-[11px] font-semibold text-cyan-200">
-                    {authMode === 'login' ? 'নিবন্ধিত মোবাইল নম্বর' : 'মোবাইল নম্বর'}{' '}
+                    জাতীয় পরিচয়পত্র (NID) নম্বর (১০, ১৩ বা ১৭ ডিজিট){' '}
+                    <span className="text-rose-400">*</span>
+                  </label>
+                  <div className="relative">
+                    <div className="absolute inset-y-0 left-0 flex items-center pl-3.5 pointer-events-none text-slate-400">
+                      <CreditCard className="h-4 w-4" />
+                    </div>
+                    <input
+                      ref={nidNumberInputRef}
+                      type="text"
+                      inputMode="numeric"
+                      required
+                      maxLength={17}
+                      value={nidNumber}
+                      onChange={(e) => {
+                        setNidNumber(normalizeDigits(e.target.value).replace(/[^\d]/g, ''));
+                        setLocalError(null);
+                      }}
+                      placeholder="যেমন: 1995123456789"
+                      className="w-full rounded-2xl border border-cyan-500/30 bg-[#030b22]/90 pl-10 pr-3.5 py-2.5 text-sm text-white placeholder-slate-400 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/30 font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-cyan-200">
+                    {authMode === 'login'
+                      ? 'নিবন্ধিত মোবাইল নম্বর (পাসওয়ার্ড)'
+                      : 'মোবাইল নম্বর (পাসওয়ার্ড হিসেবে ব্যবহৃত হবে)'}{' '}
                     <span className="text-rose-400">*</span>
                   </label>
                   <div className="relative">
@@ -691,6 +789,7 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
                     <input
                       ref={phoneInputRef}
                       type="tel"
+                      inputMode="numeric"
                       required
                       maxLength={14}
                       value={mobileNumber}
@@ -702,106 +801,51 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
                       className="w-full rounded-2xl border border-cyan-500/30 bg-[#030b22]/90 pl-19 pr-3.5 py-2.5 text-sm text-white placeholder-slate-400 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/30 font-mono"
                     />
                   </div>
+                  <p className="mt-1 text-[10px] text-slate-400">
+                    আলাদা পাসওয়ার্ড বা SMS OTP লাগবে না — আপনার মোবাইল নম্বরটিই পাসওয়ার্ড।
+                  </p>
                 </div>
 
-                {authMode === 'signup' && (
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-cyan-200">
-                      পাসওয়ার্ড (ঐচ্ছিক — ফাঁকা রাখলে মোবাইল নম্বরই পাসওয়ার্ড হবে)
-                    </label>
-                    <div className="relative">
-                      <div className="absolute inset-y-0 left-0 flex items-center pl-3.5 pointer-events-none text-slate-400">
-                        <Lock className="h-4 w-4 text-emerald-300" />
-                      </div>
-                      <input
-                        ref={passwordInputRef}
-                        type={showPassword ? 'text' : 'password'}
-                        maxLength={72}
-                        autoComplete="new-password"
-                        value={password}
-                        onChange={(e) => {
-                          setPassword(e.target.value);
-                          setLocalError(null);
-                        }}
-                        placeholder="নির্দিষ্ট পাসওয়ার্ড দিতে পারেন অথবা ফাঁকা রাখুন"
-                        className="w-full rounded-2xl border border-cyan-500/30 bg-[#030b22]/90 pl-10 pr-10 py-2.5 text-sm text-white placeholder-slate-400 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/30"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword((v) => !v)}
-                        aria-label={showPassword ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
-                        className="absolute inset-y-0 right-0 flex items-center pr-3.5 text-slate-400 hover:text-cyan-200 cursor-pointer"
-                      >
-                        {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
+                {/* Standalone Submit Button: literally "Sign Up" / "Login" (NO Google icon or text) */}
                 <button
                   type="submit"
-                  disabled={authLoading}
-                  className={`w-full rounded-2xl p-3.5 text-sm font-bold text-white transition-all cursor-pointer flex items-center justify-center gap-3 disabled:opacity-75 ${
+                  disabled={isBusy}
+                  className={`w-full rounded-2xl p-3.5 text-sm font-bold text-white transition-all cursor-pointer flex items-center justify-center gap-2.5 disabled:opacity-75 ${
                     authMode === 'login'
-                      ? 'bg-gradient-to-r from-blue-600 via-cyan-600 to-emerald-500 shadow-[0_0_25px_rgba(37,99,235,0.65)] hover:from-blue-700 hover:to-emerald-600'
-                      : 'bg-gradient-to-r from-emerald-500 via-emerald-600 to-cyan-500 shadow-[0_0_25px_rgba(16,185,129,0.7)] hover:from-emerald-600 hover:to-cyan-600'
+                      ? 'bg-gradient-to-r from-blue-600 via-cyan-600 to-emerald-500 shadow-[0_0_25px_rgba(37,99,235,0.6)] hover:from-blue-700 hover:to-emerald-600'
+                      : 'bg-gradient-to-r from-emerald-500 via-emerald-600 to-cyan-500 shadow-[0_0_25px_rgba(16,185,129,0.65)] hover:from-emerald-600 hover:to-cyan-600'
                   }`}
                 >
-                  {authLoading ? (
+                  {formLoading ? (
                     <>
                       <Loader2 className="h-5 w-5 animate-spin" />
-                      <span>যাচাই করা হচ্ছে...</span>
+                      <span>
+                        {authMode === 'login' ? 'লগইন হচ্ছে...' : 'নিবন্ধন হচ্ছে...'}
+                      </span>
+                    </>
+                  ) : authMode === 'login' ? (
+                    <>
+                      <LogIn className="h-4 w-4" />
+                      <span>Login</span>
                     </>
                   ) : (
                     <>
-                      <svg className="h-5 w-5 bg-white rounded-full p-0.5" viewBox="0 0 24 24">
-                        <path
-                          fill="#4285F4"
-                          d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
-                        />
-                        <path
-                          fill="#34A853"
-                          d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.13 0-5.78-2.11-6.73-4.96H1.18v3.15C3.18 21.34 7.22 24 12 24z"
-                        />
-                        <path
-                          fill="#FBBC05"
-                          d="M5.27 14.24c-.25-.72-.38-1.49-.38-2.24s.13-1.52.38-2.24V6.6H1.18C.43 8.1 0 9.79 0 12s.43 3.9 1.18 5.4l4.09-3.16z"
-                        />
-                        <path
-                          fill="#EA4335"
-                          d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.22 0 3.18 2.66 1.18 6.6l4.09 3.15c.95-2.85 3.6-4.96 6.73-4.96z"
-                        />
-                      </svg>
-                      <span>
-                        {authMode === 'login' ? 'যাচাই করে Login করুন' : 'Sign Up with Google'}
-                      </span>
+                      <UserPlus className="h-4 w-4" />
+                      <span>Sign Up</span>
                     </>
                   )}
                 </button>
               </form>
 
-              {/* Or divider */}
-              <div className="relative flex py-0.5 items-center">
-                <div className="flex-grow border-t border-cyan-500/25"></div>
-                <span className="flex-shrink mx-4 text-xs font-semibold text-slate-400 uppercase tracking-widest">
-                  Or
-                </span>
-                <div className="flex-grow border-t border-cyan-500/25"></div>
-              </div>
-
               {/* Switch mode footer */}
-              <div className="text-center text-xs text-slate-300">
+              <div className="pt-1 text-center text-xs text-slate-300 border-t border-cyan-500/20">
                 {authMode === 'signup' ? (
                   <>
-                    Already have an account?{' '}
+                    ইতিমধ্যে অ্যাকাউন্ট আছে?{' '}
                     <button
                       type="button"
-                      onClick={() => {
-                        setLocalError(null);
-                        onDismissAuthError?.();
-                        onAuthModeChange('login');
-                      }}
-                      disabled={authLoading}
+                      onClick={() => switchAuthMode('login')}
+                      disabled={isBusy}
                       className="text-cyan-400 font-bold hover:underline disabled:opacity-60 cursor-pointer"
                     >
                       Login
@@ -812,15 +856,11 @@ export const VisitLandingPage: React.FC<VisitLandingPageProps> = ({
                     নতুন ব্যবহারকারী?{' '}
                     <button
                       type="button"
-                      onClick={() => {
-                        setLocalError(null);
-                        onDismissAuthError?.();
-                        onAuthModeChange('signup');
-                      }}
-                      disabled={authLoading}
+                      onClick={() => switchAuthMode('signup')}
+                      disabled={isBusy}
                       className="text-emerald-400 font-bold hover:underline disabled:opacity-60 cursor-pointer"
                     >
-                      Sign Up করুন
+                      Sign Up
                     </button>
                   </>
                 )}
