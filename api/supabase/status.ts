@@ -8,7 +8,7 @@ import {
   verifyFirebaseRequest,
   type ApiRequest,
   type ApiResponse,
-} from '../_lib/shared';
+} from '../_lib/shared.js';
 
 const SUPABASE_TABLES = ['beneficiaries', 'distributions', 'expenses', 'products'] as const;
 

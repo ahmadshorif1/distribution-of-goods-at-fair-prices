@@ -10,12 +10,13 @@ import {
   applyApiSecurityHeaders,
   hasInjectionKey,
   isVerifiedAdmin,
+  parseJsonBody,
   stripControlChars,
   verifyFirebaseRequest,
   verifySameOriginRequest,
   type ApiRequest,
   type ApiResponse,
-} from '../_lib/shared';
+} from '../_lib/shared.js';
 
 const MAX_ROWS_PER_TABLE = 5000;
 
@@ -46,7 +47,8 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     return;
   }
 
-  if (req.body && hasInjectionKey(req.body)) {
+  const parsedBody = parseJsonBody(req);
+  if (!parsedBody || hasInjectionKey(parsedBody)) {
     res.status(400).json({ ok: false, error: 'সন্দেহজনক পে-লোড কী ব্লক করা হয়েছে।' });
     return;
   }
@@ -59,7 +61,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     }
 
     const sb = createClient(SUPABASE_URL, sbKey);
-    const body = (req.body || {}) as {
+    const body = parsedBody as {
       beneficiaries?: Array<Record<string, unknown>>;
       distributions?: Array<Record<string, unknown>>;
       expenses?: Array<Record<string, unknown>>;

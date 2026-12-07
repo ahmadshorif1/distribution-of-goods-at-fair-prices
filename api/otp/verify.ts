@@ -3,12 +3,13 @@ import {
   PHONE_REGEX,
   applyApiSecurityHeaders,
   hasInjectionKey,
+  parseJsonBody,
   verifyFirebaseRequest,
   verifyOtpChallenge,
   verifySameOriginRequest,
   type ApiRequest,
   type ApiResponse,
-} from '../_lib/shared';
+} from '../_lib/shared.js';
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   applyApiSecurityHeaders(res);
@@ -20,7 +21,8 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
   if (!verifySameOriginRequest(req, res)) return;
 
-  if (hasInjectionKey(req.body)) {
+  const body = parseJsonBody(req);
+  if (!body || hasInjectionKey(body)) {
     res.status(400).json({ ok: false, error: 'অবৈধ ইনপুট কাঠামো শনাক্ত হয়েছে।' });
     return;
   }
@@ -28,9 +30,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   const user = await verifyFirebaseRequest(req, res);
   if (!user) return;
 
-  const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
-  const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
-  const otpToken = typeof req.body?.otpToken === 'string' ? req.body.otpToken.trim() : '';
+  const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
+  const code = typeof body.code === 'string' ? body.code.trim() : '';
+  const otpToken = typeof body.otpToken === 'string' ? body.otpToken.trim() : '';
 
   if (!PHONE_REGEX.test(phone) || !OTP_REGEX.test(code)) {
     res.status(400).json({ ok: false, error: 'সঠিক ১১ ডিজিটের নম্বর ও ৬ ডিজিটের OTP কোড দিন।' });

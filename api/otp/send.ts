@@ -4,12 +4,13 @@ import {
   applyApiSecurityHeaders,
   dispatchSmsViaGateway,
   hasInjectionKey,
+  parseJsonBody,
   signOtpChallenge,
   verifyFirebaseRequest,
   verifySameOriginRequest,
   type ApiRequest,
   type ApiResponse,
-} from '../_lib/shared';
+} from '../_lib/shared.js';
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   applyApiSecurityHeaders(res);
@@ -21,7 +22,8 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
   if (!verifySameOriginRequest(req, res)) return;
 
-  if (hasInjectionKey(req.body)) {
+  const body = parseJsonBody(req);
+  if (!body || hasInjectionKey(body)) {
     res.status(400).json({ ok: false, error: 'অবৈধ ইনপুট কাঠামো শনাক্ত হয়েছে।' });
     return;
   }
@@ -29,7 +31,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   const user = await verifyFirebaseRequest(req, res);
   if (!user) return;
 
-  const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+  const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
   if (!PHONE_REGEX.test(phone)) {
     res.status(400).json({ ok: false, error: 'সঠিক ১১ ডিজিটের বাংলাদেশি মোবাইল নম্বর দিন।' });
     return;

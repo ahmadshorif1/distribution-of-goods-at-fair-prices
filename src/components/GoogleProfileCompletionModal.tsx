@@ -105,7 +105,7 @@ export const GoogleProfileCompletionModal: React.FC<GoogleProfileCompletionModal
               <BrandMark className="h-full w-full" variant="cart" />
             </div>
             <div className="min-w-0">
-              <h1 className="text-base sm:text-lg font-black text-white truncate">
+              <h1 className="text-sm sm:text-base font-black text-white leading-snug">
                 অ্যাকাউন্ট তথ্য সম্পন্ন করুন
               </h1>
               <p className="text-[11px] text-cyan-200/80 truncate">

@@ -4,12 +4,13 @@ import {
   dispatchSmsViaGateway,
   hasInjectionKey,
   isVerifiedStaff,
+  parseJsonBody,
   stripControlChars,
   verifyFirebaseRequest,
   verifySameOriginRequest,
   type ApiRequest,
   type ApiResponse,
-} from '../_lib/shared';
+} from '../_lib/shared.js';
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   applyApiSecurityHeaders(res);
@@ -30,13 +31,14 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     return;
   }
 
-  if (req.body && hasInjectionKey(req.body)) {
+  const body = parseJsonBody(req);
+  if (!body || hasInjectionKey(body)) {
     res.status(400).json({ ok: false, error: 'সন্দেহজনক পে-লোড কী ব্লক করা হয়েছে।' });
     return;
   }
 
-  const rawRecipients = Array.isArray(req.body?.recipients) ? req.body.recipients : [];
-  const message = stripControlChars(req.body?.message, 500);
+  const rawRecipients = Array.isArray(body.recipients) ? body.recipients : [];
+  const message = stripControlChars(body.message, 500);
 
   if (!message || message.length > 500) {
     res.status(400).json({ ok: false, error: 'SMS বার্তা ১ থেকে ৫০০ অক্ষরের মধ্যে হতে হবে।' });

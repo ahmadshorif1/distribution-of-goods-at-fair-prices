@@ -1,4 +1,4 @@
-import type { ApiRequest, ApiResponse } from './_lib/shared';
+import type { ApiRequest, ApiResponse } from './_lib/shared.js';
 
 export default function handler(req: ApiRequest, res: ApiResponse) {
   if (req.method && req.method !== 'GET') {

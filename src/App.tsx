@@ -680,7 +680,8 @@ export default function App() {
             }
 
             // Hash password strictly on the server (scrypt); never store plain-text password
-            const hashRes = await hashPasswordOnServer(rawPassword);
+            const signupIdToken = await firebaseUser.getIdToken();
+            const hashRes = await hashPasswordOnServer(rawPassword, signupIdToken);
             if (!hashRes.ok || !hashRes.passwordHash) {
               if (isNidPasswordUser) {
                 try {
@@ -690,7 +691,9 @@ export default function App() {
                 }
               }
               setAuthError(
-                'তথ্য নিরাপদভাবে সংরক্ষণ করা যায়নি। অনুগ্রহ করে ইন্টারনেট সংযোগ যাচাই করে পুনরায় Sign Up করুন।'
+                hashRes.error
+                  ? `তথ্য নিরাপদভাবে সংরক্ষণ করা যায়নি: ${hashRes.error}`
+                  : 'তথ্য নিরাপদভাবে সংরক্ষণ করা যায়নি। অনুগ্রহ করে ইন্টারনেট সংযোগ যাচাই করে পুনরায় Sign Up করুন।'
               );
               await signOutUser();
               setCitizenAccount(null);
@@ -956,7 +959,8 @@ export default function App() {
             if (isNidPasswordUser) {
               // Auth account already verified NID + phone password on Firebase Auth, let citizen see profile tab
               const fallbackName = firebaseUser.displayName || cleanName;
-              const hashRes = await hashPasswordOnServer(cleanPhone);
+              const loginSeedToken = await firebaseUser.getIdToken();
+              const hashRes = await hashPasswordOnServer(cleanPhone, loginSeedToken);
               if (hashRes.ok && hashRes.passwordHash && cleanNidInput) {
                 const seededAcc: CitizenAccount = {
                   id: email,
@@ -1030,7 +1034,12 @@ export default function App() {
           } else if (isPhoneVerified && expectedPhone && cleanPhone === normalizePhoneInput(expectedPhone)) {
             passwordValid = true;
           } else if (existingAcc?.passwordHash) {
-            const res = await verifyPasswordOnServer(rawPassword, existingAcc.passwordHash);
+            const verifyIdToken = await firebaseUser.getIdToken();
+            const res = await verifyPasswordOnServer(
+              rawPassword,
+              existingAcc.passwordHash,
+              verifyIdToken
+            );
             if (!res.ok) {
               serverVerifyFailed = true;
             } else if (res.valid) {
@@ -1038,7 +1047,8 @@ export default function App() {
             } else if (normalizedPwd !== rawPassword) {
               const resNorm = await verifyPasswordOnServer(
                 normalizedPwd,
-                existingAcc.passwordHash
+                existingAcc.passwordHash,
+                verifyIdToken
               );
               if (resNorm.ok && resNorm.valid) {
                 passwordValid = true;
@@ -1081,7 +1091,8 @@ export default function App() {
 
           if (!existingAcc && linkedBeneficiary && expectedPhone) {
             const normExpected = normalizePhoneInput(expectedPhone);
-            const hashRes = await hashPasswordOnServer(normExpected);
+            const linkedSeedToken = await firebaseUser.getIdToken();
+            const hashRes = await hashPasswordOnServer(normExpected, linkedSeedToken);
             if (hashRes.ok && hashRes.passwordHash) {
               const seededAcc: CitizenAccount = {
                 id: email,
@@ -1947,10 +1958,13 @@ export default function App() {
     setAuthError(null);
     setProfileCompletionBusy(true);
     try {
-      const hashRes = await hashPasswordOnServer(rawPassword);
+      const activeIdToken = await activeUser.getIdToken();
+      const hashRes = await hashPasswordOnServer(rawPassword, activeIdToken);
       if (!hashRes.ok || !hashRes.passwordHash) {
         setAuthError(
-          'পাসওয়ার্ড নিরাপদভাবে সংরক্ষণ করা যায়নি। অনুগ্রহ করে ইন্টারনেট সংযোগ যাচাই করে পুনরায় চেষ্টা করুন।'
+          hashRes.error
+            ? `পাসওয়ার্ড নিরাপদভাবে সংরক্ষণ করা যায়নি: ${hashRes.error}`
+            : 'পাসওয়ার্ড নিরাপদভাবে সংরক্ষণ করা যায়নি। অনুগ্রহ করে ইন্টারনেট সংযোগ যাচাই করে পুনরায় চেষ্টা করুন।'
         );
         return;
       }

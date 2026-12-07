@@ -42,12 +42,28 @@ async function safeParseJson<T>(res: Response): Promise<T | null> {
   }
 }
 
-async function getAuthHeaders(): Promise<Record<string, string>> {
-  const token = await auth.currentUser?.getIdToken();
+async function getAuthHeaders(
+  explicitIdToken?: string,
+  forceRefresh = false
+): Promise<Record<string, string>> {
+  const token =
+    explicitIdToken && !forceRefresh
+      ? explicitIdToken
+      : await auth.currentUser?.getIdToken(forceRefresh);
   return {
     'Content-Type': 'application/json',
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
+}
+
+function formatApiHttpError(status: number, serverError?: string, fallback?: string): string {
+  if (serverError) return serverError;
+  if (status === 401) return 'লগইন সেশন যাচাই হয়নি (HTTP 401)। অনুগ্রহ করে পুনরায় চেষ্টা করুন।';
+  if (status === 403) return 'অনুরোধের অনুমতি নেই (HTTP 403)।';
+  if (status === 404) return 'সার্ভার API পাওয়া যায়নি (HTTP 404)।';
+  if (status === 429) return 'অনেকবার চেষ্টা করা হয়েছে। ১ মিনিট পর আবার চেষ্টা করুন।';
+  if (status >= 500) return `সার্ভার সাময়িক ত্রুটি (HTTP ${status})। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।`;
+  return fallback || `অনুরোধ ব্যর্থ হয়েছে (HTTP ${status})।`;
 }
 
 export async function sendPhoneOtp(phone: string): Promise<OtpSendResult> {
@@ -235,18 +251,31 @@ export async function triggerBrowserPush(title: string, body: string): Promise<v
 }
 
 export async function hashPasswordOnServer(
-  password: string
+  password: string,
+  explicitIdToken?: string
 ): Promise<{ ok: boolean; passwordHash?: string; error?: string }> {
   try {
-    const headers = await getAuthHeaders();
-    const res = await fetch('/api/auth/hash-password', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ password }),
-    });
-    const data = await safeParseJson<{ ok?: boolean; passwordHash?: string; error?: string }>(res);
+    const attempt = async (forceRefresh: boolean) => {
+      const headers = await getAuthHeaders(explicitIdToken, forceRefresh);
+      const res = await fetch('/api/auth/hash-password', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ password }),
+      });
+      const data = await safeParseJson<{ ok?: boolean; passwordHash?: string; error?: string }>(res);
+      return { res, data };
+    };
+
+    let { res, data } = await attempt(false);
+    if (res.status === 401 && auth.currentUser) {
+      ({ res, data } = await attempt(true));
+    }
+
     if (!res.ok || !data?.ok || !data.passwordHash) {
-      return { ok: false, error: data?.error || 'পাসওয়ার্ড এনক্রিপ্ট করা যায়নি।' };
+      return {
+        ok: false,
+        error: formatApiHttpError(res.status, data?.error, 'পাসওয়ার্ড এনক্রিপ্ট করা যায়নি।'),
+      };
     }
     return { ok: true, passwordHash: data.passwordHash };
   } catch {
@@ -256,18 +285,32 @@ export async function hashPasswordOnServer(
 
 export async function verifyPasswordOnServer(
   password: string,
-  passwordHash: string
+  passwordHash: string,
+  explicitIdToken?: string
 ): Promise<{ ok: boolean; valid: boolean; error?: string }> {
   try {
-    const headers = await getAuthHeaders();
-    const res = await fetch('/api/auth/verify-password', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ password, passwordHash }),
-    });
-    const data = await safeParseJson<{ ok?: boolean; valid?: boolean; error?: string }>(res);
+    const attempt = async (forceRefresh: boolean) => {
+      const headers = await getAuthHeaders(explicitIdToken, forceRefresh);
+      const res = await fetch('/api/auth/verify-password', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ password, passwordHash }),
+      });
+      const data = await safeParseJson<{ ok?: boolean; valid?: boolean; error?: string }>(res);
+      return { res, data };
+    };
+
+    let { res, data } = await attempt(false);
+    if (res.status === 401 && auth.currentUser) {
+      ({ res, data } = await attempt(true));
+    }
+
     if (!res.ok || !data?.ok) {
-      return { ok: false, valid: false, error: data?.error || 'পাসওয়ার্ড যাচাই করা যায়নি।' };
+      return {
+        ok: false,
+        valid: false,
+        error: formatApiHttpError(res.status, data?.error, 'পাসওয়ার্ড যাচাই করা যায়নি।'),
+      };
     }
     return { ok: true, valid: Boolean(data.valid) };
   } catch {

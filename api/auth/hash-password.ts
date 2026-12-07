@@ -2,11 +2,12 @@ import {
   applyApiSecurityHeaders,
   hasInjectionKey,
   hashCitizenPassword,
+  parseJsonBody,
   verifyFirebaseRequest,
   verifySameOriginRequest,
   type ApiRequest,
   type ApiResponse,
-} from '../_lib/shared';
+} from '../_lib/shared.js';
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   applyApiSecurityHeaders(res);
@@ -16,25 +17,30 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     return;
   }
 
-  if (!verifySameOriginRequest(req, res)) return;
+  try {
+    if (!verifySameOriginRequest(req, res)) return;
 
-  if (hasInjectionKey(req.body)) {
-    res.status(400).json({ ok: false, error: 'অবৈধ ইনপুট কাঠামো শনাক্ত হয়েছে।' });
-    return;
+    const body = parseJsonBody(req);
+    if (!body || hasInjectionKey(body)) {
+      res.status(400).json({ ok: false, error: 'অবৈধ ইনপুট কাঠামো শনাক্ত হয়েছে।' });
+      return;
+    }
+
+    const user = await verifyFirebaseRequest(req, res);
+    if (!user) return;
+
+    const password = typeof body.password === 'string' ? body.password : '';
+    if (password.length < 6 || password.length > 72) {
+      res.status(400).json({
+        ok: false,
+        error: 'পাসওয়ার্ড কমপক্ষে ৬ থেকে ৭২ অক্ষরের মধ্যে হতে হবে।',
+      });
+      return;
+    }
+
+    const passwordHash = hashCitizenPassword(password);
+    res.status(200).json({ ok: true, passwordHash });
+  } catch {
+    res.status(500).json({ ok: false, error: 'পাসওয়ার্ড এনক্রিপ্ট করতে সার্ভার ত্রুটি হয়েছে।' });
   }
-
-  const user = await verifyFirebaseRequest(req, res);
-  if (!user) return;
-
-  const password = typeof req.body?.password === 'string' ? req.body.password : '';
-  if (password.length < 6 || password.length > 72) {
-    res.status(400).json({
-      ok: false,
-      error: 'পাসওয়ার্ড কমপক্ষে ৬ থেকে ৭২ অক্ষরের মধ্যে হতে হবে।',
-    });
-    return;
-  }
-
-  const passwordHash = hashCitizenPassword(password);
-  res.status(200).json({ ok: true, passwordHash });
 }
